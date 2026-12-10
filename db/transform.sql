@@ -160,13 +160,24 @@ from (
 ) sub
 where sub.work_id = w.id;
 
+-- First publication year. Open Library's work-level date is often a later edition's
+-- (Wuthering Heights "2000"), and the single oldest edition is often junk (Atomic Habits
+-- "2016"). The earliest year attested by 3+ editions is right far more often, falling back
+-- to 2+ editions, then any edition; the work-level date still wins if it is earlier.
 update works w set edition_count = sub.n,
-                   first_publish_year = coalesce(w.first_publish_year, sub.min_year),
+                   first_publish_year = least(w.first_publish_year, sub.edition_year),
                    cover_id = coalesce(w.cover_id, sub.cover_id)
 from (
-  select work_id, count(*) as n, min(publish_year) as min_year,
-         (array_agg(cover_id order by publish_year desc nulls last) filter (where cover_id is not null))[1] as cover_id
-  from editions group by work_id
+  select e.work_id,
+         count(*) as n,
+         (array_agg(e.cover_id order by e.publish_year desc nulls last) filter (where e.cover_id is not null))[1] as cover_id,
+         (select coalesce(min(publish_year) filter (where c >= 3),
+                          min(publish_year) filter (where c >= 2),
+                          min(publish_year))
+          from (select publish_year, count(*) as c from editions e2
+                where e2.work_id = e.work_id and e2.publish_year is not null
+                group by publish_year) years) as edition_year
+  from editions e group by e.work_id
 ) sub
 where sub.work_id = w.id;
 
