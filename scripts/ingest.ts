@@ -59,10 +59,17 @@ async function runPsql(args: string[]) {
   if ((await p.exited) !== 0) throw new Error(`psql failed: ${args.join(" ")}`);
 }
 
-/** Stream decompressed lines of a .gz dump via the system gzip (faster than zlib in-process). */
-async function* gzLines(file: string): AsyncGenerator<string> {
+/**
+ * Stream decompressed lines of a .gz dump via the system gzip (faster than zlib in-process).
+ * With `prefilter`, lines are first narrowed by ripgrep against a file of fixed strings
+ * (Aho-Corasick, tens of thousands of patterns), so JS only ever sees candidate lines.
+ */
+async function* gzLines(file: string, prefilter?: string): AsyncGenerator<string> {
   if (!(await Bun.file(file).exists())) throw new Error(`missing dump: ${file}`);
-  const proc = Bun.spawn(["gzip", "-dc", file], { stdout: "pipe", stderr: "pipe" });
+  const cmd = prefilter
+    ? ["bash", "-c", 'set -o pipefail; gzip -dc "$1" | rg --no-config -F -f "$2"; s=("${PIPESTATUS[@]}"); [ "${s[0]}" = 0 ] && [ "${s[1]}" -le 1 ] || { echo "gzip=${s[0]} rg=${s[1]}" >&2; exit 1; }', "_", file, prefilter]
+    : ["gzip", "-dc", file];
+  const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
   const decoder = new TextDecoder();
   let buf = "";
   for await (const chunk of proc.stdout) {
@@ -198,10 +205,13 @@ async function stepEditions() {
   const wanted = await keySet("select ol_key from stg_works");
   log(`editions: scanning dump for editions of ${wanted.size.toLocaleString()} works`);
   await sql`truncate stg_editions`;
+  // ripgrep prefilter: only lines mentioning one of our works reach JS (~5% of the dump)
+  const patterns = join(ROOT, "data", "work-keys.txt");
+  await Bun.write(patterns, [...wanted].map((k) => `"/works/${k}"`).join("\n") + "\n");
   const w = await CopyWriter.open("\\copy stg_editions (ol_key, work_key, data) from stdin");
   let scanned = 0;
-  for await (const line of gzLines(dump("editions"))) {
-    if (++scanned % 5_000_000 === 0) log(`  scanned ${scanned.toLocaleString()} lines, kept ${w.rows.toLocaleString()}`);
+  for await (const line of gzLines(dump("editions"), patterns)) {
+    if (++scanned % 500_000 === 0) log(`  candidates ${scanned.toLocaleString()}, kept ${w.rows.toLocaleString()}`);
     const m = WORK_REF.exec(line);
     if (!m || !wanted.has(m[1]!)) continue;
     const t1 = line.indexOf("\t");
@@ -212,7 +222,7 @@ async function stepEditions() {
     await w.write(key, m[1]!, copyJson(json));
   }
   await w.close();
-  log(`  editions staged: ${w.rows.toLocaleString()} (scanned ${scanned.toLocaleString()})`);
+  log(`  editions staged: ${w.rows.toLocaleString()} (from ${scanned.toLocaleString()} candidate lines)`);
 }
 
 async function stepTransform() {
