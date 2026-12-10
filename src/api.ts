@@ -2,6 +2,7 @@ import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import * as catalog from "./catalog";
 import { handleMcpRequest } from "./mcp";
+import { SearchUnavailable } from "./search";
 
 export const app = new Hono();
 
@@ -39,7 +40,7 @@ app.use("/v1/*", async (c, next) => {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-function error(c: Context, status: 400 | 404 | 429 | 500, code: string, message: string) {
+function error(c: Context, status: 400 | 404 | 429 | 500 | 503, code: string, message: string) {
   return c.json({ error: { code, message } }, status);
 }
 
@@ -60,6 +61,7 @@ app.get("/", async (c) =>
     stats: await catalog.stats(),
     endpoints: {
       search: "/v1/search?q=dune",
+      vibe_search: "/v1/search?mode=vibe&q=cozy fantasy with found family",
       work: "/v1/works/{id}",
       work_editions: "/v1/works/{id}/editions",
       similar: "/v1/works/{id}/similar",
@@ -71,7 +73,7 @@ app.get("/", async (c) =>
       subjects: "/v1/subjects?q=fantasy",
       mcp: "/mcp",
     },
-    ids: "Every {id} accepts a TBDB id (e.g. 42) or an Open Library key (e.g. OL893415W).",
+    ids: "Every {id} accepts a TBDB id (e.g. 893414) or an Open Library key (e.g. OL893414W). TBDB ids are stable.",
   }),
 );
 
@@ -81,6 +83,18 @@ app.get("/v1/stats", async (c) => c.json(await catalog.stats()));
 
 app.get("/v1/search", async (c) => {
   const q = c.req.query();
+  if (q.mode === "vibe") {
+    if (!q.q?.trim()) return error(c, 400, "missing_query", 'mode=vibe needs ?q=, e.g. "cozy fantasy with found family"');
+    return c.json(
+      await catalog.vibeSearch(q.q, {
+        subject: q.subject,
+        year_from: int(q.year_from),
+        year_to: int(q.year_to),
+        limit: int(q.limit),
+        offset: int(q.offset),
+      }),
+    );
+  }
   return c.json(
     await catalog.searchWorks({
       q: q.q,
@@ -150,6 +164,10 @@ app.all("/mcp", (c) => handleMcpRequest(c.req.raw));
 app.notFound((c) => error(c, 404, "not_found", `No route for ${c.req.method} ${c.req.path}`));
 
 app.onError((err, c) => {
+  if (err instanceof SearchUnavailable) {
+    console.warn("semantic search unavailable:", (err.cause as Error)?.message ?? err.message);
+    return error(c, 503, "search_unavailable", err.message);
+  }
   console.error(err);
   return error(c, 500, "internal_error", "Something went wrong");
 });

@@ -71,6 +71,30 @@ describe("REST API", () => {
     expect(byId.body.reading_log).toBeDefined();
   });
 
+  test("ids are stable: TBDB id is the numeric part of the Open Library key", async () => {
+    const { body } = await get("/v1/search?q=dune%20herbert&limit=1");
+    const w = body.results[0];
+    expect(w.openlibrary_id).toBe(`OL${w.id}W`);
+  });
+
+  test("merged duplicate works redirect to the canonical work", async () => {
+    const [r] = await sql`select ol_key, target from redirects limit 1`;
+    if (!r) return;
+    const { status, body } = await get(`/v1/works/${r.ol_key}`);
+    expect(status).toBe(200);
+    expect(body.openlibrary_id).toBe(r.target);
+    const eds = await get(`/v1/works/${r.ol_key}/editions?limit=1`);
+    expect(eds.status).toBe(200);
+  });
+
+  test("subjects are cleaned: no catalogue junk, characters moved out", async () => {
+    const [junk] = await sql`
+      select count(*)::int as n from subjects
+      where name ~* '^(nyt|award|series|lexile):' or name in ('Large type books', 'New York Times bestseller', 'Accessible book')
+         or name ~* '\(fictitious character\)'`;
+    expect(junk.n).toBe(0);
+  });
+
   test("ISBN lookup resolves edition and work, from ISBN-10 or ISBN-13", async () => {
     const [row] = await sql`
       select i.isbn13, e.isbn_10[1] as isbn10 from isbns i join editions e on e.id = i.edition_id
@@ -125,7 +149,7 @@ describe("MCP", () => {
     const client = await connect();
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
-      ["browse_subjects", "get_author", "get_book", "get_book_editions", "lookup_isbn", "search_authors", "search_books", "similar_books"].sort(),
+      ["browse_subjects", "discover_books", "get_author", "get_book", "get_book_editions", "lookup_isbn", "search_authors", "search_books", "similar_books"].sort(),
     );
     await client.close();
   });
@@ -177,6 +201,33 @@ describe("MCP over HTTP", () => {
       headers: { ...headers, "mcp-protocol-version": "2025-06-18" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
     });
-    expect(((await list.json()) as any).result.tools.length).toBe(8);
+    expect(((await list.json()) as any).result.tools.length).toBe(9);
+  });
+});
+
+describe.skipIf(!process.env.SEARCH_URL)("semantic search (shoal)", () => {
+  test("vibe search finds books by meaning", async () => {
+    const { status, body } = await get("/v1/search?mode=vibe&q=" + encodeURIComponent("boy discovers he is a wizard and goes to a magic school"));
+    expect(status).toBe(200);
+    const titles = body.results.slice(0, 5).map((w: any) => w.title);
+    expect(titles.some((t: string) => t.includes("Harry Potter"))).toBe(true);
+    expect(body.results[0].match).toBeGreaterThan(0);
+  });
+
+  test("vibe search respects filters", async () => {
+    const { body } = await get("/v1/search?mode=vibe&year_to=1900&q=" + encodeURIComponent("romance and manners in English country society"));
+    for (const w of body.results) expect(w.first_publish_year).toBeLessThanOrEqual(1900);
+  });
+
+  test("similar books are semantic and diversified across authors", async () => {
+    const { body } = await get("/v1/works/OL21745884W/similar?limit=10"); // Project Hail Mary
+    expect(body.results.length).toBe(10);
+    const byAuthor = new Map<string, number>();
+    for (const w of body.results) byAuthor.set(w.authors[0]?.name, (byAuthor.get(w.authors[0]?.name) ?? 0) + 1);
+    for (const n of byAuthor.values()) expect(n).toBeLessThanOrEqual(3);
+  });
+
+  test("vibe search without q is a 400", async () => {
+    expect((await get("/v1/search?mode=vibe")).status).toBe(400);
   });
 });

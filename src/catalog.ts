@@ -2,6 +2,7 @@
  * Catalog queries + response shapes. Shared by the REST API and the MCP server.
  */
 import { sql } from "./db";
+import { SearchUnavailable, semanticNeighbours, semanticSearch } from "./search";
 
 // ---------------------------------------------------------------------------
 // Response types
@@ -21,11 +22,13 @@ export type WorkSummary = {
   rating: { average: number | null; count: number };
   edition_count: number;
   popularity: number;
+  series: string[];
   subjects: string[];
 };
 
 export type Work = WorkSummary & {
   description: string | null;
+  awards: string[];
   subjects: string[];
   subject_people: string[];
   subject_places: string[];
@@ -118,7 +121,7 @@ function prefixTsQuery(q: string): string | null {
 // Columns + author refs for work summaries. `w` must be the works alias.
 const WORK_SUMMARY_COLUMNS = sql`
   w.id, w.ol_key, w.title, w.subtitle, w.first_publish_year, w.cover_id,
-  w.ratings_avg, w.ratings_count, w.edition_count, w.popularity, w.subjects[1:10] as subjects,
+  w.ratings_avg, w.ratings_count, w.edition_count, w.popularity, w.series, w.subjects[1:10] as subjects,
   coalesce((
     select json_agg(json_build_object('id', a.id, 'openlibrary_id', a.ol_key, 'name', a.name) order by wa.position)
     from work_authors wa join authors a on a.id = wa.author_id
@@ -140,6 +143,7 @@ function toWorkSummary(r: any): WorkSummary {
     rating: { average: round2(r.ratings_avg), count: r.ratings_count },
     edition_count: r.edition_count,
     popularity: r.popularity,
+    series: r.series ?? [],
     subjects: r.subjects ?? [],
   };
 }
@@ -259,20 +263,33 @@ export async function searchWorks(p: SearchParams): Promise<Page<WorkSummary>> {
   return { results: rows.map(toWorkSummary), total: rows[0] ? Number(rows[0].total) : 0, limit, offset };
 }
 
+/** Merged duplicates keep resolving: OL1234W (merged) -> its canonical work. */
+async function followRedirect(ref: { id?: number; ol_key?: string }) {
+  const key = ref.ol_key ?? `OL${ref.id}W`;
+  const [r] = await sql`select target from redirects where ol_key = ${key}`;
+  return r ? { ol_key: r.target as string } : null;
+}
+
 export async function getWork(idOrKey: string): Promise<Work | null> {
-  const ref = parseId(idOrKey, "W");
+  let ref = parseId(idOrKey, "W");
   if (!ref) return null;
-  const [r] = await sql`
-    select ${WORK_SUMMARY_COLUMNS}, w.subjects as all_subjects, w.description,
+  const query = (ref: { id?: number; ol_key?: string }) => sql`
+    select ${WORK_SUMMARY_COLUMNS}, w.subjects as all_subjects, w.description, w.awards,
            w.subject_people, w.subject_places, w.subject_times,
            w.want_to_read_count, w.reading_count, w.read_count
     from works w
     where ${ref.id != null ? sql`w.id = ${ref.id}` : sql`w.ol_key = ${ref.ol_key!}`}`;
+  let [r] = await query(ref);
+  if (!r) {
+    const target = await followRedirect(ref);
+    if (target) [r] = await query(target);
+  }
   if (!r) return null;
   return {
     ...toWorkSummary(r),
     subjects: r.all_subjects,
     description: r.description,
+    awards: r.awards ?? [],
     subject_people: r.subject_people,
     subject_places: r.subject_places,
     subject_times: r.subject_times,
@@ -283,9 +300,16 @@ export async function getWork(idOrKey: string): Promise<Work | null> {
 async function resolveWorkId(idOrKey: string): Promise<number | null> {
   const ref = parseId(idOrKey, "W");
   if (!ref) return null;
-  if (ref.id != null) return ref.id;
-  const [r] = await sql`select id from works where ol_key = ${ref.ol_key!}`;
-  return r ? Number(r.id) : null;
+  const lookup = async (ref: { id?: number; ol_key?: string }) => {
+    const [r] = ref.id != null
+      ? await sql`select id from works where id = ${ref.id}`
+      : await sql`select id from works where ol_key = ${ref.ol_key!}`;
+    return r ? Number(r.id) : null;
+  };
+  const id = await lookup(ref);
+  if (id != null) return id;
+  const target = await followRedirect(ref);
+  return target ? lookup(target) : null;
 }
 
 export async function getWorkEditions(
@@ -307,14 +331,90 @@ export async function getWorkEditions(
   return { results: rows.map(toEdition), total: rows[0] ? Number(rows[0].total) : 0, limit, offset };
 }
 
+async function worksByIds(ids: number[]): Promise<Map<number, any>> {
+  if (!ids.length) return new Map();
+  const rows = await sql`select ${WORK_SUMMARY_COLUMNS} from works w where w.id = any(${sql.array(ids, "int8")})`;
+  return new Map(rows.map((r: any) => [Number(r.id), r]));
+}
+
+export type VibeResult = WorkSummary & { match: number };
+
 /**
- * "More like this": works sharing specific subjects (IDF-weighted, so niche
- * subjects count far more than "Fiction"), plus a bonus for the same author.
+ * "Vibe" search: describe what you want to read in plain language.
+ * Nearest neighbours by meaning (embeddings computed by the search backend), with a
+ * light popularity prior so well-loved books win near-ties, and summaries demoted.
+ */
+export async function vibeSearch(
+  q: string,
+  p: { subject?: string; year_from?: number; year_to?: number; limit?: number; offset?: number } = {},
+): Promise<Page<VibeResult>> {
+  const limit = clamp(p.limit, 1, 50, 20);
+  const offset = clamp(p.offset, 0, 150, 0);
+  const text = q.trim().slice(0, 500);
+  const oversample = Math.min(250, (offset + limit) * 3);
+  const hits = await semanticSearch(text, oversample, {
+    subject: p.subject?.trim() || undefined,
+    year_from: p.year_from,
+    year_to: p.year_to,
+  });
+  const rows = await worksByIds(hits.map((h) => h.id));
+  const lowValue = new RegExp(LOW_VALUE_TITLE.replace("\\M", "\\b"), "i");
+  const ranked = hits
+    .filter((h) => rows.has(h.id))
+    .map((h) => {
+      const r = rows.get(h.id)!;
+      const similarity = 1 - h.distance;
+      const score = similarity + Math.log1p(r.popularity) * 0.012 - (lowValue.test(r.title) ? 0.1 : 0);
+      return { r, similarity, score };
+    })
+    .sort((a, b) => b.score - a.score);
+  return {
+    results: ranked.slice(offset, offset + limit).map(({ r, similarity }) => ({
+      ...toWorkSummary(r),
+      match: Math.round(similarity * 1000) / 1000,
+    })),
+    total: null,
+    limit,
+    offset,
+  };
+}
+
+/**
+ * "More like this". Semantic neighbours from the search backend when available
+ * (at most 3 books per author, so a series doesn't crowd out everything else);
+ * falls back to IDF-weighted shared subjects.
  */
 export async function similarWorks(idOrKey: string, limit = 10): Promise<WorkSummary[] | null> {
   const workId = await resolveWorkId(idOrKey);
   if (workId == null) return null;
   const n = clamp(limit, 1, 50, 10);
+  try {
+    const hits = await semanticNeighbours(workId, Math.min(100, n * 4));
+    if (hits?.length) {
+      const rows = await worksByIds(hits.map((h) => h.id));
+      const perAuthor = new Map<string, number>();
+      const out: WorkSummary[] = [];
+      for (const h of hits) {
+        const r = rows.get(h.id);
+        if (!r) continue;
+        const w = toWorkSummary(r);
+        const author = w.authors[0]?.openlibrary_id ?? `none-${w.id}`;
+        const seen = perAuthor.get(author) ?? 0;
+        if (seen >= 3) continue;
+        perAuthor.set(author, seen + 1);
+        out.push(w);
+        if (out.length === n) break;
+      }
+      return out;
+    }
+  } catch (err) {
+    if (!(err instanceof SearchUnavailable)) throw err;
+  }
+  return similarWorksBySubject(workId, n);
+}
+
+/** Works sharing specific subjects (IDF-weighted: a shared "Wizards" beats a shared "Fiction"). */
+async function similarWorksBySubject(workId: number, n: number): Promise<WorkSummary[]> {
   const rows = await sql`
     with base as (select id, subjects, author_names from works where id = ${workId}),
     total as (select count(*)::float as n from works),

@@ -7,12 +7,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import * as catalog from "./catalog";
+import { SearchUnavailable } from "./search";
 import type { Author, Edition, Work, WorkSummary } from "./catalog";
 
 const INSTRUCTIONS = `TBDB is an open book database (works, editions, authors, ISBNs) bootstrapped from Open Library.
 - A "work" is the abstract book (e.g. Dune); an "edition" is a specific printing with ISBNs.
 - IDs: every id argument accepts a TBDB numeric id or an Open Library key (OL45883W works, OL7353617M editions, OL79034A authors).
-- Start with search_books; use get_book for full details, similar_books for recommendations, lookup_isbn for a barcode/ISBN.
+- search_books finds books by title/author/keywords. discover_books finds books by meaning, from a description of what the reader wants (mood, themes, tropes, "like X but Y").
+- Use get_book for full details, similar_books for "more like this", lookup_isbn for a barcode/ISBN.
 - Ratings and popularity come from Open Library readers and are a rough signal, not Goodreads ratings.`;
 
 // ---------------------------------------------------------------------------
@@ -23,6 +25,7 @@ const compactWork = (w: WorkSummary) => ({
   openlibrary_id: w.openlibrary_id,
   title: w.subtitle ? `${w.title}: ${w.subtitle}` : w.title,
   authors: w.authors.map((a) => a.name),
+  series: w.series.length ? w.series : undefined,
   year: w.first_publish_year,
   rating: w.rating.average ? `${w.rating.average}/5 (${w.rating.count})` : null,
   editions: w.edition_count,
@@ -46,6 +49,7 @@ const fullWork = (w: Work) => ({
   ...compactWork(w),
   authors: w.authors,
   description: w.description,
+  awards: w.awards.length ? w.awards : undefined,
   subjects: w.subjects.slice(0, 25),
   characters: w.subject_people.slice(0, 15),
   places: w.subject_places.slice(0, 10),
@@ -93,6 +97,32 @@ export function createMcpServer() {
     async (args) => {
       const page = await catalog.searchWorks({ q: args.query, ...args });
       return ok({ total: page.total, offset: page.offset, results: page.results.map(compactWork) });
+    },
+  );
+
+  server.registerTool(
+    "discover_books",
+    {
+      title: "Discover books by vibe",
+      description:
+        'Semantic search: describe what you want to read in plain language and get books that match the meaning, not just the words. E.g. "cozy fantasy with found family and low stakes", "hard sci-fi about first contact", "a slow-burn historical romance set in Regency England". Results include a match score (0-1).',
+      inputSchema: {
+        description: z.string().describe("What the reader is in the mood for"),
+        subject: z.string().optional().describe('Optional exact subject filter, e.g. "Fantasy"'),
+        year_from: z.number().int().optional(),
+        year_to: z.number().int().optional(),
+        limit: z.number().int().min(1).max(30).default(10),
+      },
+      annotations: READ_ONLY,
+    },
+    async ({ description, ...rest }) => {
+      try {
+        const page = await catalog.vibeSearch(description, rest);
+        return ok({ results: page.results.map((w) => ({ ...compactWork(w), match: w.match })) });
+      } catch (err) {
+        if (err instanceof SearchUnavailable) return fail("Semantic search is temporarily unavailable. Use search_books instead.");
+        throw err;
+      }
     },
   );
 

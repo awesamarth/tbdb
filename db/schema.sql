@@ -1,6 +1,10 @@
 -- TBDB catalog schema (v0)
 -- Source of truth for the prototype is the Open Library dump.
 -- Every row keeps its Open Library key (ol_key) so we can re-sync and credit the source.
+--
+-- IDs are stable across rebuilds: a TBDB id is the numeric part of the Open Library key
+-- (OL45883W -> work 45883). Records that don't come from Open Library will be allocated
+-- from a separate range (>= 10^10).
 
 create extension if not exists pg_trgm;
 create extension if not exists vector;
@@ -14,7 +18,7 @@ create or replace function immutable_array_to_string(text[], text)
 -- Authors
 -- ---------------------------------------------------------------------------
 create table if not exists authors (
-  id               bigint generated always as identity primary key,
+  id               bigint primary key,              -- stable: numeric part of the Open Library key
   ol_key           text not null unique,            -- e.g. OL23919A
   name             text not null,
   personal_name    text,
@@ -36,7 +40,7 @@ create index if not exists authors_name_trgm on authors using gin (name gin_trgm
 -- Works: the abstract book ("Dune"), independent of any printing
 -- ---------------------------------------------------------------------------
 create table if not exists works (
-  id                  bigint generated always as identity primary key,
+  id                  bigint primary key,           -- stable: numeric part of the Open Library key
   ol_key              text not null unique,         -- e.g. OL45883W
   title               text not null,
   subtitle            text,
@@ -47,6 +51,8 @@ create table if not exists works (
   subject_people      text[] not null default '{}',
   subject_places      text[] not null default '{}',
   subject_times       text[] not null default '{}',
+  series              text[] not null default '{}', -- e.g. {"Hardy Boys"}
+  awards              text[] not null default '{}', -- e.g. {"Hugo Award (Novel)"}
   author_names        text[] not null default '{}', -- denormalised for search + list responses
   edition_count       integer not null default 0,
   -- popularity signals (Open Library reading log + ratings)
@@ -84,7 +90,7 @@ create index if not exists work_authors_author_idx on work_authors (author_id);
 -- Editions: a specific printing (2019 paperback, ISBN ...)
 -- ---------------------------------------------------------------------------
 create table if not exists editions (
-  id               bigint generated always as identity primary key,
+  id               bigint primary key,              -- stable: numeric part of the Open Library key
   ol_key           text not null unique,            -- e.g. OL7353617M
   work_id          bigint references works(id) on delete cascade,
   title            text not null,
@@ -122,7 +128,8 @@ create table if not exists subjects (
 create index if not exists subjects_name_trgm on subjects using gin (name gin_trgm_ops);
 
 -- ---------------------------------------------------------------------------
--- Redirects: Open Library merges duplicates; keep old keys resolvable
+-- Redirects: duplicate works merged by TBDB (and, later, Open Library merges).
+-- Old keys stay resolvable: /v1/works/OL1234W -> the canonical work.
 -- ---------------------------------------------------------------------------
 create table if not exists redirects (
   ol_key  text primary key,
