@@ -91,7 +91,7 @@ describe("REST API", () => {
     const [junk] = await sql`
       select count(*)::int as n from subjects
       where name ~* '^(nyt|award|series|lexile):' or name in ('Large type books', 'New York Times bestseller', 'Accessible book')
-         or name ~* '\(fictitious character\)'`;
+         or name ~* '\\(fictitious character'`;
     expect(junk.n).toBe(0);
   });
 

@@ -110,8 +110,12 @@ declare
   parts text[];
   i int;
 begin
+  s := btrim(s, ' ,.;:');                      -- "Large type books." must hit the junk list too
   if s is null or s = '' or length(s) > 100 then return; end if;
   l := lower(s);
+
+  -- Several machine tags glued into one string: "Series:BoxcarChildren, collectionID:..."
+  if s ~ '[[:alpha:]]:[[:alnum:]].*,.*[[:alpha:]]:[[:alnum:]]' then return; end if;
 
   -- Structured tags: award:hugo_award=novel, series:HardyBoys, genre:dark fantasy, nyt:..., lexile:...
   if l like 'award:%' then
@@ -140,9 +144,11 @@ begin
   end if;
 
   -- Characters and imaginary places belong in their own lists
-  if s ~* '\(fictitious character\)' then
+  -- "Harry Potter (Fictitious character)", "Hardy boys (fictitious characters)", "Arthur (fictitious character : brown)"
+  -- (the closing paren is optional: some OL subjects are truncated, "Superman (Fictitious character")
+  if s ~* '\(fictitious characters?\M' then
     kind := 'person';
-    value := btrim(regexp_replace(s, '\s*\(fictitious character\).*$', '', 'i'));
+    value := btrim(regexp_replace(s, '\s*\(fictitious characters?\M.*$', '', 'i'));
     return;
   end if;
   if s ~* '\(imaginary (place|organization)\)' then

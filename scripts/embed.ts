@@ -3,7 +3,7 @@
  * Index works into the semantic search backend (shoal / turbopuffer).
  * The backend computes the embeddings (schema `embed`), so this script only ships text.
  *
- *   SEARCH_URL=http://127.0.0.1:7181 bun scripts/embed.ts [--reset] [--batch 256] [--concurrency 2] [--limit N]
+ *   SEARCH_URL=http://127.0.0.1:7181 bun scripts/embed.ts [--reset | --resume | --after-id N] [--batch 256] [--concurrency 2] [--limit N]
  */
 import { parseArgs } from "node:util";
 import { sql } from "../src/db";
@@ -15,6 +15,8 @@ const { values: args } = parseArgs({
     batch: { type: "string", default: "256" },
     concurrency: { type: "string", default: "2" },
     limit: { type: "string" },
+    "after-id": { type: "string" },
+    resume: { type: "boolean", default: false },
   },
 });
 
@@ -48,11 +50,19 @@ if (args.reset) {
   }
 }
 
-const [{ total }] = await sql`select count(*)::int as total from works`;
+// --resume continues after the highest id already in the namespace (we write in id order)
+let startAfter = args["after-id"] ? Number(args["after-id"]) : 0;
+if (args.resume) {
+  const res = await namespace.query({ rank_by: ["id", "desc"] as any, top_k: 1, include_attributes: false as any });
+  startAfter = Number((res.rows?.[0] as any)?.id ?? 0);
+  log(`resuming after id ${startAfter}`);
+}
+
+const [{ total }] = await sql`select count(*)::int as total from works where id > ${startAfter}`;
 const target = Math.min(total, LIMIT);
 log(`indexing ${target.toLocaleString()} works into ${NAMESPACE} @ ${SEARCH_URL} (model ${EMBED_MODEL})`);
 
-let lastId = 0;
+let lastId = startAfter;
 let done = 0;
 let first = true;
 const inflight = new Set<Promise<void>>();
