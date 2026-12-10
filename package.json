@@ -1,17 +1,23 @@
 {
   "name": "tbdb",
-  "module": "index.ts",
   "type": "module",
   "private": true,
   "devDependencies": {
-    "@types/bun": "latest"
-  },
-  "peerDependencies": {
-    "typescript": "^5"
+    "@types/bun": "latest",
+    "typescript": "^7.0.2"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "hono": "^5.0.1",
     "zod": "^4.6.7"
+  },
+  "scripts": {
+    "dev": "bun --watch src/server.ts",
+    "start": "bun src/server.ts",
+    "mcp": "bun src/mcp-stdio.ts",
+    "ingest": "bun scripts/ingest.ts",
+    "db:schema": "psql -d tbdb -f db/schema.sql",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
   }
 }

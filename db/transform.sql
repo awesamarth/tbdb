@@ -64,7 +64,7 @@ $$;
 -- ---------------------------------------------------------------------------
 -- Rebuild
 -- ---------------------------------------------------------------------------
-truncate isbns, editions, work_authors, works, authors restart identity cascade;
+truncate subjects, isbns, editions, work_authors, works, authors restart identity cascade;
 
 -- Authors -------------------------------------------------------------------
 insert into authors (ol_key, name, personal_name, alternate_names, birth_date, death_date,
@@ -174,7 +174,10 @@ update authors a set work_count = sub.n
 from (select author_id, count(*) as n from work_authors group by author_id) sub
 where sub.author_id = a.id;
 
-analyze authors; analyze works; analyze work_authors; analyze editions; analyze isbns;
+insert into subjects (name, work_count)
+select s, count(*) from works, unnest(subjects) s group by s;
+
+analyze subjects; analyze authors; analyze works; analyze work_authors; analyze editions; analyze isbns;
 
 select (select count(*) from works) as works,
        (select count(*) from authors) as authors,

@@ -111,6 +111,17 @@ create table if not exists isbns (
 );
 
 -- ---------------------------------------------------------------------------
+-- Subjects: frequency table, used for browsing and to weight similarity
+-- (a shared "Wizards" says far more than a shared "Fiction")
+-- ---------------------------------------------------------------------------
+create table if not exists subjects (
+  name        text primary key,
+  work_count  integer not null
+);
+
+create index if not exists subjects_name_trgm on subjects using gin (name gin_trgm_ops);
+
+-- ---------------------------------------------------------------------------
 -- Redirects: Open Library merges duplicates; keep old keys resolvable
 -- ---------------------------------------------------------------------------
 create table if not exists redirects (

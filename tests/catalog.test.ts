@@ -1,0 +1,182 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { app } from "../src/api";
+import { normalizeIsbn } from "../src/catalog";
+import { sql } from "../src/db";
+import { createMcpServer } from "../src/mcp";
+
+const get = async (path: string) => {
+  const res = await app.request(path);
+  return { status: res.status, body: (await res.json()) as any };
+};
+
+afterAll(() => sql.close());
+
+describe("normalizeIsbn", () => {
+  test("ISBN-13 passes through, dashes stripped", () => {
+    expect(normalizeIsbn("978-0-441-17271-9")).toBe("9780441172719");
+  });
+  test("ISBN-10 converts to ISBN-13 with correct check digit", () => {
+    expect(normalizeIsbn("0441172717")).toBe("9780441172719");
+    expect(normalizeIsbn("0-306-40615-2")).toBe("9780306406157");
+  });
+  test("ISBN-10 with X check digit", () => {
+    expect(normalizeIsbn("080442957X")).toBe("9780804429573");
+  });
+  test("rejects garbage", () => {
+    expect(normalizeIsbn("hello")).toBeNull();
+    expect(normalizeIsbn("12345")).toBeNull();
+  });
+});
+
+describe("REST API", () => {
+  test("index lists endpoints and stats", async () => {
+    const { status, body } = await get("/");
+    expect(status).toBe(200);
+    expect(body.stats.works).toBeGreaterThan(0);
+  });
+
+  test("search ranks the obvious match first", async () => {
+    const { body } = await get("/v1/search?q=harry%20potter%20chamber");
+    expect(body.results[0].title).toContain("Chamber of Secrets");
+    expect(body.results[0].authors[0].name).toBe("J. K. Rowling");
+  });
+
+  test("search is typo tolerant", async () => {
+    const { body } = await get("/v1/search?q=harry%20poter");
+    expect(body.results.length).toBeGreaterThan(0);
+    expect(body.results[0].title.toLowerCase()).toContain("harry potter");
+  });
+
+  test("search matches author names", async () => {
+    const { body } = await get("/v1/search?q=colleen%20hoover&limit=5");
+    expect(body.results.length).toBeGreaterThan(0);
+    for (const w of body.results) expect(w.authors.map((a: any) => a.name)).toContain("Colleen Hoover");
+  });
+
+  test("browse without a query is ordered by popularity", async () => {
+    const { body } = await get("/v1/search?limit=5");
+    const pops = body.results.map((w: any) => w.popularity);
+    expect(pops).toEqual([...pops].sort((a, b) => b - a));
+  });
+
+  test("work by TBDB id and by Open Library key return the same record", async () => {
+    const { body: search } = await get("/v1/search?q=wuthering%20heights&limit=1");
+    const hit = search.results[0];
+    const byId = await get(`/v1/works/${hit.id}`);
+    const byKey = await get(`/v1/works/${hit.openlibrary_id}`);
+    expect(byId.status).toBe(200);
+    expect(byKey.body.id).toBe(byId.body.id);
+    expect(byId.body.reading_log).toBeDefined();
+  });
+
+  test("ISBN lookup resolves edition and work, from ISBN-10 or ISBN-13", async () => {
+    const [row] = await sql`
+      select i.isbn13, e.isbn_10[1] as isbn10 from isbns i join editions e on e.id = i.edition_id
+      where cardinality(e.isbn_10) > 0 and i.isbn13 = e.isbn_13[1] limit 1`;
+    if (!row) return; // no editions loaded yet
+    const a = await get(`/v1/isbn/${row.isbn13}`);
+    expect(a.status).toBe(200);
+    expect(a.body.edition.isbn_13).toContain(row.isbn13);
+    const b = await get(`/v1/isbn/${row.isbn10}`);
+    expect(b.status).toBe(200);
+  });
+
+  test("invalid ISBN is a 400, unknown ids are 404s", async () => {
+    expect((await get("/v1/isbn/notanisbn")).status).toBe(400);
+    expect((await get("/v1/works/999999999")).status).toBe(404);
+    expect((await get("/v1/works/garbage")).status).toBe(404);
+    expect((await get("/v1/nope")).status).toBe(404);
+  });
+
+  test("similar books excludes the book itself", async () => {
+    const { body: search } = await get("/v1/search?q=a%20game%20of%20thrones&limit=1");
+    const id = search.results[0].id;
+    const { status, body } = await get(`/v1/works/${id}/similar?limit=5`);
+    expect(status).toBe(200);
+    expect(body.results.map((w: any) => w.id)).not.toContain(id);
+  });
+
+  test("author search, author and author works", async () => {
+    const { body } = await get("/v1/authors?q=rowling");
+    const rowling = body.results.find((a: any) => a.name === "J. K. Rowling");
+    expect(rowling).toBeDefined();
+    const works = await get(`/v1/authors/${rowling.id}/works?limit=5`);
+    expect(works.body.results.length).toBeGreaterThan(0);
+  });
+
+  test("limits are clamped", async () => {
+    const { body } = await get("/v1/search?q=the&limit=100000");
+    expect(body.limit).toBe(100);
+  });
+});
+
+describe("MCP", () => {
+  async function connect() {
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    const server = createMcpServer();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await Promise.all([server.connect(serverT), client.connect(clientT)]);
+    return client;
+  }
+
+  test("exposes the catalog tools", async () => {
+    const client = await connect();
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(
+      ["browse_subjects", "get_author", "get_book", "get_book_editions", "lookup_isbn", "search_authors", "search_books", "similar_books"].sort(),
+    );
+    await client.close();
+  });
+
+  test("search_books -> get_book round trip", async () => {
+    const client = await connect();
+    const search: any = await client.callTool({ name: "search_books", arguments: { query: "brave new world", limit: 3 } });
+    const first = JSON.parse(search.content[0].text).results[0];
+    expect(first.title).toContain("Brave New World");
+    const book: any = await client.callTool({ name: "get_book", arguments: { id: String(first.id) } });
+    const detail = JSON.parse(book.content[0].text);
+    expect(detail.authors[0].name).toBe("Aldous Huxley");
+    await client.close();
+  });
+
+  test("get_author accepts a name", async () => {
+    const client = await connect();
+    const res: any = await client.callTool({ name: "get_author", arguments: { id: "Aldous Huxley", works: 3 } });
+    expect(JSON.parse(res.content[0].text).name).toBe("Aldous Huxley");
+    await client.close();
+  });
+
+  test("errors are reported as tool errors, not exceptions", async () => {
+    const client = await connect();
+    const res: any = await client.callTool({ name: "lookup_isbn", arguments: { isbn: "nope" } });
+    expect(res.isError).toBe(true);
+    await client.close();
+  });
+});
+
+describe("MCP over HTTP", () => {
+  test("initialize + tools/list via /mcp", async () => {
+    const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+    const init = await app.request("/mcp", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "curl", version: "0" } },
+      }),
+    });
+    expect(init.status).toBe(200);
+    expect(((await init.json()) as any).result.serverInfo.name).toBe("tbdb");
+
+    const list = await app.request("/mcp", {
+      method: "POST",
+      headers: { ...headers, "mcp-protocol-version": "2025-06-18" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    });
+    expect(((await list.json()) as any).result.tools.length).toBe(8);
+  });
+});
