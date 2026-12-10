@@ -1,0 +1,119 @@
+-- TBDB catalog schema (v0)
+-- Source of truth for the prototype is the Open Library dump.
+-- Every row keeps its Open Library key (ol_key) so we can re-sync and credit the source.
+
+create extension if not exists pg_trgm;
+create extension if not exists vector;
+
+-- array_to_string is only STABLE; generated columns need IMMUTABLE
+create or replace function immutable_array_to_string(text[], text)
+  returns text language sql immutable parallel safe
+  as $$ select array_to_string($1, $2) $$;
+
+-- ---------------------------------------------------------------------------
+-- Authors
+-- ---------------------------------------------------------------------------
+create table if not exists authors (
+  id               bigint generated always as identity primary key,
+  ol_key           text not null unique,            -- e.g. OL23919A
+  name             text not null,
+  personal_name    text,
+  alternate_names  text[] not null default '{}',
+  birth_date       text,                            -- OL dates are free text ("31 July 1965", "c. 1800")
+  death_date       text,
+  bio              text,
+  photo_id         integer,                         -- covers.openlibrary.org/a/id/<photo_id>-M.jpg
+  wikidata_id      text,
+  remote_ids       jsonb not null default '{}',     -- viaf, isni, goodreads, librarything, ...
+  links            jsonb not null default '[]',
+  work_count       integer not null default 0,
+  updated_at       timestamptz not null default now()
+);
+
+create index if not exists authors_name_trgm on authors using gin (name gin_trgm_ops);
+
+-- ---------------------------------------------------------------------------
+-- Works: the abstract book ("Dune"), independent of any printing
+-- ---------------------------------------------------------------------------
+create table if not exists works (
+  id                  bigint generated always as identity primary key,
+  ol_key              text not null unique,         -- e.g. OL45883W
+  title               text not null,
+  subtitle            text,
+  description         text,
+  first_publish_year  integer,
+  cover_id            integer,                      -- covers.openlibrary.org/b/id/<cover_id>-L.jpg
+  subjects            text[] not null default '{}',
+  subject_people      text[] not null default '{}',
+  subject_places      text[] not null default '{}',
+  subject_times       text[] not null default '{}',
+  author_names        text[] not null default '{}', -- denormalised for search + list responses
+  edition_count       integer not null default 0,
+  -- popularity signals (Open Library reading log + ratings)
+  want_to_read_count  integer not null default 0,
+  reading_count       integer not null default 0,
+  read_count          integer not null default 0,
+  ratings_count       integer not null default 0,
+  ratings_avg         real,
+  popularity          real not null default 0,
+  search_vector       tsvector generated always as (
+    setweight(to_tsvector('simple', coalesce(title, '')), 'A') ||
+    setweight(to_tsvector('simple', coalesce(subtitle, '')), 'B') ||
+    setweight(to_tsvector('simple', coalesce(immutable_array_to_string(author_names, ' '), '')), 'B')
+  ) stored,
+  embedding           vector(768),                  -- reserved for semantic search / similar_books
+  updated_at          timestamptz not null default now()
+);
+
+create index if not exists works_search_idx on works using gin (search_vector);
+create index if not exists works_title_trgm on works using gin (title gin_trgm_ops);
+create index if not exists works_popularity_idx on works (popularity desc);
+create index if not exists works_subjects_idx on works using gin (subjects);
+
+create table if not exists work_authors (
+  work_id    bigint not null references works(id) on delete cascade,
+  author_id  bigint not null references authors(id) on delete cascade,
+  position   smallint not null default 0,
+  role       text,
+  primary key (work_id, author_id)
+);
+
+create index if not exists work_authors_author_idx on work_authors (author_id);
+
+-- ---------------------------------------------------------------------------
+-- Editions: a specific printing (2019 paperback, ISBN ...)
+-- ---------------------------------------------------------------------------
+create table if not exists editions (
+  id               bigint generated always as identity primary key,
+  ol_key           text not null unique,            -- e.g. OL7353617M
+  work_id          bigint references works(id) on delete cascade,
+  title            text not null,
+  subtitle         text,
+  publishers       text[] not null default '{}',
+  publish_date     text,
+  publish_year     integer,
+  number_of_pages  integer,
+  physical_format  text,                            -- paperback, hardcover, ebook, ...
+  languages        text[] not null default '{}',    -- ISO 639-2 codes (eng, fre, ...)
+  cover_id         integer,
+  isbn_13          text[] not null default '{}',
+  isbn_10          text[] not null default '{}',
+  identifiers      jsonb not null default '{}',     -- goodreads, librarything, amazon, ...
+  updated_at       timestamptz not null default now()
+);
+
+create index if not exists editions_work_idx on editions (work_id);
+
+-- One row per ISBN (ISBN-10s normalised to ISBN-13) for O(1) lookup
+create table if not exists isbns (
+  isbn13      text primary key,
+  edition_id  bigint not null references editions(id) on delete cascade
+);
+
+-- ---------------------------------------------------------------------------
+-- Redirects: Open Library merges duplicates; keep old keys resolvable
+-- ---------------------------------------------------------------------------
+create table if not exists redirects (
+  ol_key  text primary key,
+  target  text not null
+);
