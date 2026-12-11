@@ -11,7 +11,7 @@ the next generation of reading apps and agents.
 
 ## Status
 
-Early, and live. ~96k of the most-read books, 1.25M editions, 963k ISBNs, bootstrapped from the
+Early, and live at **https://tbdb.awesamarth.dev**. ~96k of the most-read books, 1.25M editions, 963k ISBNs, bootstrapped from the
 [Open Library data dumps](https://openlibrary.org/developers/dumps) (CC0), deduplicated and
 cleaned, and ranked by Open Library reading-log and ratings activity.
 
@@ -25,15 +25,15 @@ Tools: `search_books`, `discover_books` (vibe search), `get_book`, `lookup_isbn`
 
 ```sh
 # Claude Code
-claude mcp add --transport http tbdb https://<host>/mcp
+claude mcp add --transport http tbdb https://tbdb.awesamarth.dev/mcp
 ```
 
-Claude.ai / Claude Desktop: Settings → Connectors → Add custom connector → `https://<host>/mcp`.
+Claude.ai / Claude Desktop: Settings → Connectors → Add custom connector → `https://tbdb.awesamarth.dev/mcp`.
 
 Other clients:
 
 ```json
-{ "mcpServers": { "tbdb": { "url": "https://<host>/mcp" } } }
+{ "mcpServers": { "tbdb": { "url": "https://tbdb.awesamarth.dev/mcp" } } }
 ```
 
 Local (stdio): `{ "command": "bun", "args": ["/path/to/tbdb/src/mcp-stdio.ts"] }`.
@@ -59,9 +59,9 @@ duplicates keep resolving through redirects.
 | `GET /v1/subjects?q=` | Subjects / genres with counts |
 
 ```sh
-curl 'https://<host>/v1/search?q=harry%20poter&limit=3'
-curl  https://<host>/v1/isbn/0441172717
-curl 'https://<host>/v1/search?mode=vibe&q=hard%20sci-fi%20about%20first%20contact'
+curl 'https://tbdb.awesamarth.dev/v1/search?q=harry%20poter&limit=3'
+curl  https://tbdb.awesamarth.dev/v1/isbn/0441172717
+curl 'https://tbdb.awesamarth.dev/v1/search?mode=vibe&q=hard%20sci-fi%20about%20first%20contact'
 ```
 
 Fair-use rate limits: 120 requests/min per IP, 30/min for vibe search (`X-RateLimit-*` headers).
