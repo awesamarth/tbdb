@@ -3,8 +3,19 @@ import { cors } from "hono/cors";
 import * as catalog from "./catalog";
 import { handleMcpRequest } from "./mcp";
 import { SearchUnavailable } from "./search";
+import { landingPage } from "./landing";
 
 export const app = new Hono();
+
+const REPO_URL = process.env.PUBLIC_REPO_URL || null;
+
+/** Public origin, for copy-paste snippets on the landing page. */
+function publicBaseUrl(c: Context) {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/$/, "");
+  const url = new URL(c.req.url);
+  const proto = c.req.header("x-forwarded-proto") ?? url.protocol.replace(":", "");
+  return `${proto}://${c.req.header("host") ?? url.host}`;
+}
 
 const VERSION = "0.1.0";
 
@@ -13,28 +24,46 @@ const VERSION = "0.1.0";
 // ---------------------------------------------------------------------------
 app.use("*", cors({ origin: "*", exposeHeaders: ["X-RateLimit-Limit", "X-RateLimit-Remaining", "Mcp-Session-Id"] }));
 
-/** Fixed-window, per-IP rate limit. In-memory: good enough for a single instance. */
+/** Fixed-window, per-IP rate limits. In-memory: good enough for a single instance. */
 const RATE_LIMIT = Number(process.env.RATE_LIMIT_PER_MIN ?? 120);
+// Vibe search embeds the query on the server's CPU, so it gets its own, tighter budget.
+const VIBE_RATE_LIMIT = Number(process.env.VIBE_RATE_LIMIT_PER_MIN ?? 30);
 const windows = new Map<string, { start: number; count: number }>();
 setInterval(() => {
   const cutoff = Date.now() - 60_000;
-  for (const [ip, w] of windows) if (w.start < cutoff) windows.delete(ip);
+  for (const [key, w] of windows) if (w.start < cutoff) windows.delete(key);
 }, 60_000).unref();
 
-app.use("/v1/*", async (c, next) => {
-  const ip = c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || c.req.header("x-real-ip") || "local";
+const clientIp = (c: Context) =>
+  c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || c.req.header("x-real-ip") || "local";
+
+/** Counts one request against `bucket`. Returns a 429 response if over the limit. */
+function limit(c: Context, bucket: string, max: number) {
+  const key = `${bucket}:${clientIp(c)}`;
   const now = Date.now();
-  let w = windows.get(ip);
-  if (!w || now - w.start >= 60_000) windows.set(ip, (w = { start: now, count: 0 }));
+  let w = windows.get(key);
+  if (!w || now - w.start >= 60_000) windows.set(key, (w = { start: now, count: 0 }));
   w.count++;
-  c.header("X-RateLimit-Limit", String(RATE_LIMIT));
-  c.header("X-RateLimit-Remaining", String(Math.max(0, RATE_LIMIT - w.count)));
-  if (w.count > RATE_LIMIT) {
-    c.header("Retry-After", String(Math.ceil((w.start + 60_000 - now) / 1000)));
-    return error(c, 429, "rate_limited", `Rate limit of ${RATE_LIMIT} requests/minute exceeded`);
-  }
+  c.header("X-RateLimit-Limit", String(max));
+  c.header("X-RateLimit-Remaining", String(Math.max(0, max - w.count)));
+  if (w.count <= max) return null;
+  c.header("Retry-After", String(Math.ceil((w.start + 60_000 - now) / 1000)));
+  return error(c, 429, "rate_limited", `Rate limit of ${max} requests/minute exceeded`);
+}
+
+app.use("/v1/*", async (c, next) => {
+  const limited =
+    limit(c, "api", RATE_LIMIT) ??
+    (c.req.path === "/v1/search" && c.req.query("mode") === "vibe" ? limit(c, "vibe", VIBE_RATE_LIMIT) : null);
+  if (limited) return limited;
   await next();
   if (c.req.method === "GET" && c.res.status === 200) c.header("Cache-Control", "public, max-age=3600");
+});
+
+app.use("/mcp", async (c, next) => {
+  const limited = limit(c, "mcp", RATE_LIMIT);
+  if (limited) return limited;
+  await next();
 });
 
 // ---------------------------------------------------------------------------
@@ -53,8 +82,10 @@ function found<T>(c: Context, value: T | null, what: string) {
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
-app.get("/", async (c) =>
-  c.json({
+app.get("/", async (c) => {
+  const wantsHtml = (c.req.header("accept") ?? "").includes("text/html") && c.req.query("format") !== "json";
+  if (wantsHtml) return c.html(landingPage({ baseUrl: publicBaseUrl(c), stats: await catalog.stats(), repoUrl: REPO_URL }));
+  return c.json({
     name: "TBDB — The Book Database",
     version: VERSION,
     data: "Catalog bootstrapped from Open Library (openlibrary.org), CC0.",
@@ -74,8 +105,9 @@ app.get("/", async (c) =>
       mcp: "/mcp",
     },
     ids: "Every {id} accepts a TBDB id (e.g. 893414) or an Open Library key (e.g. OL893414W). TBDB ids are stable.",
-  }),
-);
+    source: REPO_URL ?? undefined,
+  });
+});
 
 app.get("/health", (c) => c.json({ ok: true }));
 
