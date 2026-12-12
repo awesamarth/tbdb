@@ -508,7 +508,10 @@ export async function lookupIsbn(raw: string, opts: { external?: boolean } = {})
 
   // 3. Other catalogs, cached
   const [c] = await sql`select * from external_isbn where isbn13 = ${isbn13}`;
-  if (c?.found) return { isbn13, source: c.source, edition: editionFrom(isbn13, c.data), work: null, authors: c.data.authors ?? [] };
+  if (c?.found) {
+    const d = typeof c.data === "string" ? JSON.parse(c.data) : c.data;
+    return { isbn13, source: c.source, edition: editionFrom(isbn13, d), work: null, authors: d.authors ?? [] };
+  }
   if (c && Date.now() - new Date(c.fetched_at).getTime() < MISS_TTL_DAYS * 86_400_000) return null;
   if (opts.external === false) return null;
 
@@ -516,7 +519,7 @@ export async function lookupIsbn(raw: string, opts: { external?: boolean } = {})
   if (hit === "error") return null;
   await sql`
     insert into external_isbn (isbn13, found, source, data, fetched_at)
-    values (${isbn13}, ${Boolean(hit)}, ${hit?.source ?? null}, ${hit ? JSON.stringify(hit.edition) : null}::jsonb, now())
+    values (${isbn13}, ${Boolean(hit)}, ${hit?.source ?? null}, ${hit ? JSON.stringify(hit.edition) : null}::text::jsonb, now())
     on conflict (isbn13) do update set found = excluded.found, source = excluded.source, data = excluded.data, fetched_at = now()`.catch(
     (e) => console.error("external_isbn cache write failed:", e.message),
   );
