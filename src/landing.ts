@@ -220,7 +220,7 @@ curl '${base}/v1/search?mode=vibe&amp;q=cozy+fantasy+with+found+family'</code></
         <tr><td><span>GET</span>/v1/subjects?q=</td><td>Subjects and genres with book counts.</td></tr>
       </tbody>
     </table>
-    <p class="note">Rate limits: 120 requests per minute per IP, 30 per minute for vibe search.</p>
+    <p class="note">Rate limits: 1,200 requests per minute per IP (20 a second), 60 per minute for vibe search.</p>
   </section>
 
   <section class="block" id="about">

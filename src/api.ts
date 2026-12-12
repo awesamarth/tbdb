@@ -25,9 +25,9 @@ const VERSION = "0.1.0";
 app.use("*", cors({ origin: "*", exposeHeaders: ["X-RateLimit-Limit", "X-RateLimit-Remaining", "Mcp-Session-Id"] }));
 
 /** Fixed-window, per-IP rate limits. In-memory: good enough for a single instance. */
-const RATE_LIMIT = Number(process.env.RATE_LIMIT_PER_MIN ?? 120);
+const RATE_LIMIT = Number(process.env.RATE_LIMIT_PER_MIN ?? 1200);
 // Vibe search embeds the query on the server's CPU, so it gets its own, tighter budget.
-const VIBE_RATE_LIMIT = Number(process.env.VIBE_RATE_LIMIT_PER_MIN ?? 30);
+const VIBE_RATE_LIMIT = Number(process.env.VIBE_RATE_LIMIT_PER_MIN ?? 60);
 const windows = new Map<string, { start: number; count: number }>();
 setInterval(() => {
   const cutoff = Date.now() - 60_000;

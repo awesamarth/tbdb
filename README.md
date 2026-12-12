@@ -69,7 +69,7 @@ ISBN `source`: `tbdb` (the curated catalog: full book record), `openlibrary` (th
 dump: edition, authors, and the book record when it's in the curated catalog) or `loc` (Library of
 Congress, looked up on first request and cached: title, authors, publisher, year, pages, language).
 
-Fair-use rate limits: 120 requests/min per IP, 30/min for vibe search (`X-RateLimit-*` headers).
+Fair-use rate limits: 1,200 requests/min per IP (20/s), 60/min for vibe search (`X-RateLimit-*` headers).
 
 ## How it works
 
