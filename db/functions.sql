@@ -42,13 +42,13 @@ $$;
 create or replace function ol_year(t text) returns integer
 language sql immutable parallel safe as $$
   select case when y between 1000 and extract(year from now())::int + 2 then y end
-  from (select (substring(t from '(\d{4})'))::int as y) s
+  from (select (substring(t from '([0-9]{4})'))::int as y) s
 $$;
 
 -- Stable TBDB id: numeric part of an Open Library key (OL45883W -> 45883)
 create or replace function ol_id(key text) returns bigint
 language sql immutable parallel safe as $$
-  select substring(key from '(\d+)')::bigint
+  select substring(key from '([0-9]+)')::bigint
 $$;
 
 create or replace function isbn_clean(t text) returns text
@@ -63,7 +63,7 @@ declare
   total int := 0;
   i int;
 begin
-  if isbn10 is null or isbn10 !~ '^\d{9}[\dX]$' then return null; end if;
+  if isbn10 is null or isbn10 !~ '^[0-9]{9}[0-9X]$' then return null; end if;
   core := '978' || substr(isbn10, 1, 9);
   for i in 1..12 loop
     total := total + substr(core, i, 1)::int * (case when i % 2 = 0 then 3 else 1 end);
