@@ -1,19 +1,25 @@
 -- Full catalog, step 2: clean the raw tables (from scripts/build-catalog.ts) and build the
--- final catalog tables in one pass each.
+-- final catalog tables.
 --
 --   psql -d tbdb_cat -f db/schema.sql
 --   psql -d tbdb_cat -f db/build-catalog.sql
 --
 -- Cleaning:
---   1. Duplicate authors: the same Wikidata id, or the same normalised name plus a shared
---      book title or VIAF/ISNI id, fold into one record.
---   2. Duplicate works: the same normalised main title and the same (merged) first author
---      fold into the most-read record. Generic titles ("Poems", "Works") must match in full.
---   3. Editions with no work, or a deleted one, attach to a work with the same title and
---      author when exactly one exists.
---   4. Descriptions lose catalogue markup, subjects are classified (characters, places,
---      series, awards) and canonically cased, first-publication years come from editions.
--- Old Open Library keys of merged works and authors become redirects.
+--   0. Links to works and authors that Open Library merged (redirects) follow to the survivor.
+--   1. Duplicate authors fold into one record when the evidence agrees:
+--        - the same Wikidata id, or the same VIAF/ISNI id and surname;
+--        - the same normalised name and a shared book title;
+--        - one name is a less specific form of the other ("F. Fitzgerald", "Fitzgerald Scott"
+--          -> "F. Scott Fitzgerald") and they share a distinctive book title. A short name that
+--          fits two different people ("J. Smith": John and James) is left alone.
+--   2. Duplicate works: the same title key (main title without edition noise such as
+--      "(Korean Edition)" or "- Reader's Library Classic") and the same first author fold into
+--      the most-read record. Generic titles ("Poems", "Works") must match in full.
+--   3. Editions without a work attach to a matching work, or get a new TBDB work
+--      (id >= 1,000,000,000, key TB<n>W) shared by editions of the same title and author.
+--   4. Descriptions lose catalogue markup, subjects are classified and canonically cased,
+--      first-publication years come from editions, low-content products are flagged.
+-- Old keys of merged works and authors (ours and Open Library's) become redirects.
 \set ON_ERROR_STOP on
 \timing on
 set client_min_messages = warning;
@@ -21,39 +27,46 @@ set work_mem = '1GB';
 set maintenance_work_mem = '4GB';
 set max_parallel_workers_per_gather = 6;
 \ir functions.sql
+\ir clean-functions.sql
 
-create extension if not exists unaccent;
+drop table if exists generic_titles;
 
-create or replace function norm_key(t text) returns text
-language sql immutable parallel safe as $$
-  select regexp_replace(lower(unaccent(t)), '[^[:alnum:]]+', '', 'g')
-$$;
+-- ===========================================================================
+-- 0. Follow Open Library redirects (ol_redirects, loaded by scripts/build-catalog.ts)
+-- ===========================================================================
+drop table if exists redir, e_redir cascade;
+create unlogged table redir as select kind, src, dst from ol_redirects where kind in ('w', 'a');
+create index on redir (kind, src);
+analyze redir;
+do $$ begin
+  for i in 1..6 loop   -- chains: A -> B -> C becomes A -> C
+    update redir r set dst = r2.dst
+    from redir r2
+    where r2.kind = r.kind and r2.src = r.dst and r2.dst <> r.dst and r2.dst <> r.src;
+    exit when not found;
+  end loop;
+end $$;
 
--- "Rowling, J. K." and "J.K. Rowling" -> "jkrowling"
-create or replace function norm_name(n text) returns text
-language sql immutable parallel safe as $$
-  select norm_key(case
-    when n ~ '^[^,]+,\s*[^,]+$' and n !~* ',\s*(jr|sr|ii|iii|iv|phd|md)\.?$'
-      then regexp_replace(n, '^([^,]+),\s*(.+)$', '\2 \1')
-    else n end)
-$$;
-
--- Main title: no subtitle, no leading article. "The Great Gatsby: a novel" -> "greatgatsby"
-create or replace function norm_title(t text) returns text
-language sql immutable parallel safe as $$
-  select norm_key(regexp_replace(split_part(split_part(t, ': ', 1), ' / ', 1),
-                                 '^\s*(the|a|an|le|la|les|l''|der|die|das|el|los|las|il|lo|gli)\s+', '', 'i'))
-$$;
+update wa_raw wa set author_id = r.dst from redir r where r.kind = 'a' and r.src = wa.author_id;
+update e_raw e set work_id = r.dst from redir r where r.kind = 'w' and r.src = e.work_id;
+create unlogged table e_redir as
+select distinct e.id from e_raw e cross join lateral unnest(e.author_ids) x join redir r on r.kind = 'a' and r.src = x;
+update e_raw e
+set author_ids = (select array_agg(coalesce(r.dst, x) order by o)
+                  from unnest(e.author_ids) with ordinality u(x, o) left join redir r on r.kind = 'a' and r.src = x)
+from e_redir t where t.id = e.id;
+drop table e_redir;
 
 -- ===========================================================================
 -- 1. Authors
 -- ===========================================================================
-drop table if exists a_base, a_titles, am_wd, am, wa_m cascade;
+drop table if exists a_base, a_titles, a_pairs, a_edges, a_node, a_lab, a_und, am, wa_m cascade;
 
 create unlogged table a_base as
 select a.id,
        coalesce(a.name, a.personal_name, 'Unknown') as name,
        norm_name(coalesce(a.name, a.personal_name)) as nn,
+       name_tokens(coalesce(a.name, a.personal_name)) as toks,
        a.wikidata,
        nullif(a.remote_ids->>'viaf', '') as viaf,
        nullif(a.remote_ids->>'isni', '') as isni,
@@ -62,91 +75,6 @@ from a_raw a
 left join (select author_id, count(*) as n from wa_raw group by 1) c on c.author_id = a.id;
 create index on a_base (id);
 analyze a_base;
-
--- Same Wikidata id: one person.
-create unlogged table am_wd as
-select id as dup, canon
-from (select id, first_value(id) over (partition by wikidata order by work_n desc, id) as canon
-      from a_base where wikidata ~ '^Q\d+$') x
-where id <> canon;
-create index on am_wd (dup);
-
--- Same normalised name: merge into the group's most prolific author when they share a
--- book title or a VIAF/ISNI id. (Names alone are not enough: there are many John Smiths.)
-create unlogged table a_titles as
-select distinct wa.author_id, norm_title(w.title) as t
-from wa_raw wa
-join w_raw w on w.id = wa.work_id
-join (select nn from a_base where length(nn) >= 4 group by nn having count(*) > 1) g on true
-join a_base a on a.id = wa.author_id and a.nn = g.nn
-where w.title is not null and length(norm_title(w.title)) >= 3;
-create index on a_titles (author_id, t);
-analyze a_titles;
-
-create unlogged table am as
-with grp as (
-  select a.id, a.nn, a.viaf, a.isni,
-         first_value(a.id) over (partition by a.nn order by a.work_n desc, a.id) as anchor
-  from a_base a
-  where length(a.nn) >= 4 and a.nn in (select nn from a_base where length(nn) >= 4 group by nn having count(*) > 1)
-),
-name_merges as (
-  select g.id as dup, g.anchor as canon
-  from grp g
-  join a_base an on an.id = g.anchor
-  where g.id <> g.anchor
-    and ((g.viaf is not null and g.viaf = an.viaf)
-      or (g.isni is not null and g.isni = an.isni)
-      or exists (select 1 from a_titles t1 join a_titles t2 on t2.t = t1.t
-                 where t1.author_id = g.id and t2.author_id = g.anchor))
-)
--- compose: Wikidata merge first, then name merge on the result
-select a.id as dup,
-       coalesce(nm2.canon, wd2.canon, nm.canon, wd.canon) as canon
-from a_base a
-left join am_wd wd on wd.dup = a.id
-left join name_merges nm on nm.dup = coalesce(wd.canon, a.id)
-left join am_wd wd2 on wd2.dup = nm.canon
-left join name_merges nm2 on nm2.dup = wd2.canon
-where coalesce(nm2.canon, wd2.canon, nm.canon, wd.canon) is not null
-  and coalesce(nm2.canon, wd2.canon, nm.canon, wd.canon) <> a.id;
-create index on am (dup);
-analyze am;
-select count(*) as authors_merged from am;
-
--- Work-author links on canonical authors
-create unlogged table wa_m as
-select work_id, author_id, min(position) as position, min(role) as role
-from (select wa.work_id, coalesce(am.canon, wa.author_id) as author_id, wa.position, wa.role
-      from wa_raw wa left join am on am.dup = wa.author_id) x
-where author_id in (select id from a_base)
-group by work_id, author_id;
-create index on wa_m (work_id);
-analyze wa_m;
-
--- ===========================================================================
--- 2. Works
--- ===========================================================================
-drop table if exists w_base, e_cnt, wm, generic_titles, w_canon cascade;
-
-create unlogged table e_cnt as
-select work_id, count(*) as n from e_raw where work_id is not null group by 1;
-create index on e_cnt (work_id);
-
-create unlogged table w_base as
-select w.id,
-       norm_title(w.title) as ntm,
-       norm_key(w.title || ' ' || coalesce(w.subtitle, '')) as ntf,
-       a1.author_id as a1,
-       coalesce(p.score, 0) as score,
-       coalesce(c.n, 0) as eds
-from w_raw w
-left join (select distinct on (work_id) work_id, author_id from wa_m order by work_id, position, author_id) a1 on a1.work_id = w.id
-left join pop p on p.id = w.id
-left join e_cnt c on c.work_id = w.id
-where w.title is not null;
-create index on w_base (id);
-analyze w_base;
 
 -- Titles too generic to merge on the main title alone.
 create unlogged table generic_titles (t text primary key);
@@ -161,62 +89,228 @@ select norm_key(x) from unnest(array[
   'bibliography', 'catalogue', 'catalog', 'report', 'annual report', 'proceedings', 'untitled', 'book', 'volume'
 ]) x on conflict do nothing;
 
+
+-- Distinctive title keys per author (shared titles are the evidence for name merges).
+create unlogged table a_titles as
+select distinct wa.author_id, title_key(w.title, coalesce(a.toks[cardinality(a.toks)], '')) as k
+from wa_raw wa
+join w_raw w on w.id = wa.work_id
+join a_base a on a.id = wa.author_id
+where w.title is not null;
+delete from a_titles where length(k) < 8 or k in (select t from generic_titles);
+create index on a_titles (k);
+analyze a_titles;
+
+-- Author pairs that share a title key held by at most 30 authors.
+create unlogged table a_pairs as
+select distinct t1.author_id as x, t2.author_id as y
+from a_titles t1
+join a_titles t2 on t2.k = t1.k and t2.author_id > t1.author_id
+where t1.k in (select k from a_titles group by k having count(*) between 2 and 30);
+analyze a_pairs;
+drop table a_titles;
+
+-- Merge edges: b folds into a's group.
+create unlogged table a_edges (a bigint, b bigint, kind text);
+insert into a_edges
+select anchor, id, 'wikidata'
+from (select id, min(id) over (partition by wikidata) as anchor from a_base where wikidata ~ '^Q\d+$') x
+where id <> anchor;
+insert into a_edges
+select x.anchor, x.id, 'viaf'
+from (select id, toks, min(id) over (partition by viaf) as anchor from a_base where viaf ~ '^\d+$') x
+join a_base an on an.id = x.anchor
+where x.id <> x.anchor and an.toks[cardinality(an.toks)] = x.toks[cardinality(x.toks)];
+insert into a_edges
+select x.anchor, x.id, 'isni'
+from (select id, toks, min(id) over (partition by isni) as anchor from a_base where isni ~ '^\d{15}[\dX]$') x
+join a_base an on an.id = x.anchor
+where x.id <> x.anchor and an.toks[cardinality(an.toks)] = x.toks[cardinality(x.toks)];
+insert into a_edges
+select p.x, p.y, 'name'
+from a_pairs p join a_base ax on ax.id = p.x join a_base ay on ay.id = p.y
+where length(ax.nn) >= 4 and ax.nn = ay.nn;
+insert into a_edges
+select case when c_yx then p.x else p.y end, case when c_yx then p.y else p.x end, 'cov'
+from (select p.x, p.y, name_covered(ay.toks, ax.toks) as c_yx, name_covered(ax.toks, ay.toks) as c_xy
+      from a_pairs p join a_base ax on ax.id = p.x join a_base ay on ay.id = p.y
+      where ax.nn <> ay.nn) p
+where c_yx or c_xy;
+-- A short name that fits two different fuller names ("J. Smith": John / James) stays separate.
+delete from a_edges e
+using (select distinct e1.b
+       from a_edges e1
+       join a_edges e2 on e2.b = e1.b and e2.a > e1.a and e2.kind = 'cov'
+       join a_base x1 on x1.id = e1.a join a_base x2 on x2.id = e2.a
+       where e1.kind = 'cov' and x1.nn <> x2.nn
+         and not name_covered(x1.toks, x2.toks) and not name_covered(x2.toks, x1.toks)) bad
+where e.b = bad.b and e.kind = 'cov';
+select kind, count(*) as author_edges from a_edges group by 1 order by 1;
+
+-- Connected groups by label propagation; the group's most prolific author survives.
+create or replace procedure author_groups() language plpgsql as $$
+begin
+  drop table if exists a_node, a_lab, a_und;
+  create unlogged table a_und as select a as x, b as y from a_edges union select b, a from a_edges;
+  create index on a_und (x);
+  create unlogged table a_node as
+  select a.id, row_number() over (order by a.work_n desc, (a.wikidata is not null) desc, a.id) as r
+  from a_base a where a.id in (select x from a_und);
+  create index on a_node (id);
+  create index on a_node (r);
+  create unlogged table a_lab as select id, r as l from a_node;
+  create index on a_lab (id);
+  analyze a_und; analyze a_node; analyze a_lab;
+  loop
+    update a_lab l set l = m.l
+    from (select u.x as id, min(l2.l) as l from a_und u join a_lab l2 on l2.id = u.y group by u.x) m
+    where m.id = l.id and m.l < l.l;
+    exit when not found;
+  end loop;
+end $$;
+call author_groups();
+-- A group holding two different Wikidata people was joined by a name edge: drop name/initial
+-- edges inside such groups and regroup.
+delete from a_edges e
+using (select l.id from a_lab l
+       where l.l in (select l2.l from a_lab l2 join a_base b on b.id = l2.id
+                     where b.wikidata ~ '^Q\d+$' group by l2.l having count(distinct b.wikidata) > 1)) bad
+where e.kind in ('cov', 'name') and (e.a = bad.id or e.b = bad.id);
+call author_groups();
+
+create unlogged table am as
+select l.id as dup, n.id as canon from a_lab l join a_node n on n.r = l.l where l.id <> n.id;
+create index on am (dup);
+analyze am;
+select count(*) as authors_merged from am;
+drop table a_pairs, a_und, a_lab, a_node, a_edges;
+
+-- Work-author links on surviving authors
+create unlogged table wa_m as
+select work_id, author_id, min(position) as position, min(role) as role
+from (select wa.work_id, coalesce(am.canon, wa.author_id) as author_id, wa.position, wa.role
+      from wa_raw wa left join am on am.dup = wa.author_id) x
+where author_id in (select id from a_base)
+group by work_id, author_id;
+create index on wa_m (work_id);
+analyze wa_m;
+
+-- ===========================================================================
+-- 2. Works
+-- ===========================================================================
+drop table if exists w_base, e_cnt, wm, w_canon cascade;
+delete from w_raw where id >= 1000000000;   -- TBDB works from a previous run (section 3)
+
+create unlogged table e_cnt as
+select work_id, count(*) as n from e_raw where work_id is not null group by 1;
+create index on e_cnt (work_id);
+
+create unlogged table w_base as
+select id, a1, score, eds,
+       case when tk in (select t from generic_titles) or length(tk) < 4
+            then norm_key(title || ' ' || coalesce(subtitle, '')) else tk end as k
+from (
+  select w.id, w.title, w.subtitle, f.author_id as a1,
+         coalesce(p.score, 0) as score, coalesce(c.n, 0) as eds,
+         title_key(w.title, coalesce(ab.toks[cardinality(ab.toks)], '')) as tk
+  from w_raw w
+  left join (select distinct on (work_id) work_id, author_id from wa_m order by work_id, position, author_id) f on f.work_id = w.id
+  left join a_base ab on ab.id = f.author_id
+  left join pop p on p.id = w.id
+  left join e_cnt c on c.work_id = w.id
+  where w.title is not null
+) x;
+create index on w_base (id);
+analyze w_base;
+drop table e_cnt;
+
 create unlogged table wm as
 select id as dup, canon
-from (
-  select w.id,
-         first_value(w.id) over (
-           partition by w.a1, case when w.ntm in (select t from generic_titles) or length(w.ntm) < 4 then w.ntf else w.ntm end
-           order by w.score desc, w.eds desc, w.id) as canon
-  from w_base w
-  where w.a1 is not null and length(w.ntf) >= 3
-) x
+from (select id, first_value(id) over (partition by a1, k order by score desc, eds desc, id) as canon
+      from w_base where a1 is not null and length(k) >= 3) x
 where id <> canon;
 create index on wm (dup);
-create index on wm (canon);
 analyze wm;
 select count(*) as works_merged from wm;
 
--- Canonical work for every raw work
 create unlogged table w_canon as
 select w.id, coalesce(wm.canon, w.id) as canon from w_base w left join wm on wm.dup = w.id;
 create index on w_canon (id);
 analyze w_canon;
 
 -- ===========================================================================
--- 3. Editions -> canonical works; orphans attach on (title, author) when unambiguous
+-- 3. Editions -> works
 -- ===========================================================================
-drop table if exists orphan_key, e_work cascade;
-
-create unlogged table orphan_key as
-select key, a1, min(canon) as canon
-from (select distinct case when w.ntm in (select t from generic_titles) or length(w.ntm) < 4 then w.ntf else w.ntm end as key,
-             w.a1, c.canon
-      from w_base w join w_canon c on c.id = w.id
-      where w.a1 is not null) x
-group by key, a1
-having count(distinct canon) = 1;
-create index on orphan_key (key, a1);
-analyze orphan_key;
+drop table if exists orphan_key, e_work, e_orph, e_syn cascade;
 
 create unlogged table e_work as
-select e.id,
-       coalesce(c.canon, ok.canon) as work_id
-from e_raw e
-left join w_canon c on c.id = e.work_id
-left join lateral (
-  select o.canon
-  from orphan_key o
-  where c.canon is null and e.title is not null and e.author_ids is not null
-    and o.a1 = coalesce((select canon from am where dup = e.author_ids[1]), e.author_ids[1])
-    and o.key = case when norm_title(e.title) in (select t from generic_titles) or length(norm_title(e.title)) < 4
-                     then norm_key(e.title || ' ' || coalesce(e.subtitle, '')) else norm_title(e.title) end
-) ok on true;
+select e.id, c.canon as work_id from e_raw e left join w_canon c on c.id = e.work_id;
 create index on e_work (id);
-analyze e_work;
-select count(*) filter (where e.work_id is null or not exists (select 1 from w_canon c where c.id = e.work_id)) as orphans_before,
-       count(*) filter (where w.work_id is null) as orphans_after
-from e_raw e join e_work w on w.id = e.id;
+
+-- Editions without a work: first author (surviving id) and title keys
+create unlogged table e_orph as
+select id, title, subtitle, publishers, author_ids, a1,
+       case when tk in (select t from generic_titles) or length(tk) < 4
+            then norm_key(coalesce(title, '') || ' ' || coalesce(subtitle, '')) else tk end as k
+from (
+  select e.id, e.title, e.subtitle, e.publishers, e.author_ids, ab.id as a1,
+         title_key(e.title, coalesce(ab.toks[cardinality(ab.toks)], '')) as tk
+  from e_raw e
+  join e_work ew on ew.id = e.id and ew.work_id is null
+  left join am on am.dup = e.author_ids[1]
+  left join a_base ab on ab.id = coalesce(am.canon, e.author_ids[1])
+) x;
+analyze e_orph;
+
+-- Attach to the one existing work with the same title key and first author
+create unlogged table orphan_key as
+select w.k, w.a1, min(c.canon) as canon
+from w_base w join w_canon c on c.id = w.id
+where w.a1 is not null
+group by w.k, w.a1
+having count(distinct c.canon) = 1;
+create index on orphan_key (k, a1);
+analyze orphan_key;
+
+update e_work ew set work_id = ok.canon
+from e_orph o join orphan_key ok on ok.k = o.k and ok.a1 = o.a1
+where ew.id = o.id;
+delete from e_orph o using e_work ew where ew.id = o.id and ew.work_id is not null;
+select count(*) as orphans_left_for_new_works from e_orph;
+
+-- The rest become TBDB works: one per (title key, first author), or (full title, publisher)
+-- when there is no author. Editions without any title stay without a work.
+create unlogged table e_syn as
+select id, 1000000000 + min(id) over (partition by g) as work_id
+from (select id,
+             case when a1 is not null then 'a' || a1 || ':' || k
+                  else 'p' || coalesce(norm_key(publishers[1]), '') || ':' || norm_key(coalesce(title, '') || ' ' || coalesce(subtitle, ''))
+             end as g
+      from e_orph
+      where length(k) >= 1 and btrim(coalesce(title, '')) <> '') x;
+create index on e_syn (id);
+analyze e_syn;
+
+insert into w_raw (id, title, subtitle)
+select s.work_id, o.title, o.subtitle
+from e_syn s join e_orph o on o.id = s.id
+where s.work_id = 1000000000 + s.id;
+
+insert into wa_m (work_id, author_id, position, role)
+select s.work_id, a.author_id, min(a.o - 1)::smallint, null
+from e_syn s
+join e_orph o on o.id = s.id
+cross join lateral (select coalesce(am.canon, x) as author_id, o2 as o
+                    from unnest(o.author_ids) with ordinality u(x, o2) left join am on am.dup = x) a
+where s.work_id = 1000000000 + s.id and a.author_id in (select id from a_base)
+group by s.work_id, a.author_id;
+
+insert into w_canon (id, canon) select distinct work_id, work_id from e_syn;
+update e_work ew set work_id = s.work_id from e_syn s where s.id = ew.id;
+analyze w_canon; analyze e_work; analyze wa_m;
+select (select count(distinct work_id) from e_syn) as tbdb_works_created,
+       (select count(*) from e_work where work_id is null) as editions_without_work;
+drop table e_orph, e_syn, orphan_key;
 
 -- ===========================================================================
 -- 4. Per-work aggregates
@@ -342,13 +436,15 @@ create index on w_auth (work_id);
 analyze w_auth;
 
 -- ===========================================================================
--- 5. Final tables (one insert each; indexes are built afterwards)
+-- 5. Final tables (one insert each; secondary indexes are built on the server).
+--    Intermediate tables are dropped as soon as nothing below needs them (disk).
 -- ===========================================================================
+drop table if exists ws, subj_class, subject_canon;
 truncate subjects, isbns, editions, work_authors, works, authors, redirects cascade;
 drop index if exists authors_name_trgm, works_search_idx, works_title_trgm, works_popularity_idx, works_subjects_idx,
   work_authors_author_idx, editions_work_idx, subjects_name_trgm;
 -- Build database only: no foreign keys (the cleaning above guarantees them) and no WAL;
--- the server loads plain COPY files and recreates its own constraints.
+-- the server loads the rows with COPY and recreates its own constraints.
 do $$ declare r record; begin
   for r in select conrelid::regclass as t, conname from pg_constraint where contype = 'f'
            and conrelid::regclass::text in ('works','authors','work_authors','editions','isbns','redirects','subjects') loop
@@ -363,20 +459,27 @@ alter table isbns set unlogged;
 alter table redirects set unlogged;
 alter table subjects set unlogged;
 
+-- Surviving authors keep the merged records' names as alternate names.
 insert into authors (id, ol_key, name, personal_name, alternate_names, birth_date, death_date, bio, photo_id,
                      wikidata_id, remote_ids, links, work_count)
 select a.id, 'OL' || a.id || 'A', coalesce(a.name, a.personal_name, 'Unknown'), a.personal_name,
-       coalesce(a.alternate_names, '{}'), a.birth_date, a.death_date, clean_description(a.bio), a.photo_id,
+       array_remove(dedupe_ci(coalesce(a.alternate_names, '{}') || coalesce(dn.names, '{}'), 50), coalesce(a.name, a.personal_name)),
+       a.birth_date, a.death_date, clean_description(a.bio), a.photo_id,
        a.wikidata, coalesce(a.remote_ids, '{}'), coalesce(a.links, '[]'),
        coalesce(n.n, 0)
 from a_raw a
 left join (select author_id, count(*) as n from w_auth group by 1) n on n.author_id = a.id
+left join (select am.canon, array_agg(distinct b.name) as names from am join a_base b on b.id = am.dup group by am.canon) dn
+  on dn.canon = a.id
 where not exists (select 1 from am where am.dup = a.id);
 
 insert into works (id, ol_key, title, subtitle, description, first_publish_year, cover_id,
                    subjects, subject_people, subject_places, subject_times, series, awards, author_names,
-                   edition_count, want_to_read_count, reading_count, read_count, ratings_count, ratings_avg, popularity)
-select w.id, 'OL' || w.id || 'W', w.title, w.subtitle,
+                   edition_count, want_to_read_count, reading_count, read_count, ratings_count, ratings_avg, popularity,
+                   low_content)
+select w.id,
+       case when w.id >= 1000000000 then 'TB' || (w.id - 1000000000) || 'W' else 'OL' || w.id || 'W' end,
+       w.title, w.subtitle,
        clean_description(g.description),
        nullif(least(coalesce(g.year, 9999), coalesce(s.edition_year, 9999)), 9999),
        coalesce(g.cover_id, s.cover_id),
@@ -390,7 +493,8 @@ select w.id, 'OL' || w.id || 'W', w.title, w.subtitle,
                  where wa.work_id = w.id), '{}'),
        coalesce(s.n, 0), g.want, g.reading, g.read, g.rc,
        case when g.rc > 0 then (g.rsum / g.rc)::real end,
-       g.score
+       g.score,
+       is_low_content(w.title, w.subtitle)
 from w_raw w
 join w_agg g on g.id = w.id
 left join e_stats s on s.work_id = w.id
@@ -398,22 +502,26 @@ left join ws_subjects sj on sj.work_id = w.id
 left join ws_other o on o.work_id = w.id
 left join w_lists l on l.id = w.id
 where w.title is not null;
+drop table w_agg, e_stats, ws_subjects, ws_other, w_lists;
 
 insert into work_authors (work_id, author_id, position, role)
 select wa.work_id, wa.author_id,
        (row_number() over (partition by wa.work_id order by wa.position, wa.author_id) - 1)::smallint, wa.role
 from w_auth wa
-where exists (select 1 from authors a where a.id = wa.author_id);
+where exists (select 1 from authors a where a.id = wa.author_id)
+  and exists (select 1 from works w where w.id = wa.work_id);
+drop table w_auth;
 
 insert into editions (id, ol_key, work_id, title, subtitle, publishers, publish_date, publish_year,
                       number_of_pages, physical_format, languages, cover_id, isbn_13, isbn_10, identifiers)
-select e.id, 'OL' || e.id || 'M', ew.work_id,
+select e.id, 'OL' || e.id || 'M', w.id,
        coalesce(e.title, w.title, ''), e.subtitle, coalesce(e.publishers, '{}'), e.publish_date, ol_year(e.publish_date),
        e.pages, nullif(lower(e.format), ''), coalesce(e.languages, '{}'), e.cover_id,
        coalesce(e.isbn_13, '{}'), coalesce(e.isbn_10, '{}'), coalesce(e.identifiers, '{}')
 from e_raw e
 join e_work ew on ew.id = e.id
-left join w_raw w on w.id = ew.work_id;
+left join works w on w.id = ew.work_id;
+drop table e_work;
 
 -- ISBN lookup. Several editions can share an ISBN: keep the most complete record.
 insert into isbns (isbn13, edition_id)
@@ -428,10 +536,22 @@ where z.isbn13 is not null
 order by z.isbn13, (e.work_id is not null) desc, (e.number_of_pages is not null) desc,
          (e.publish_date is not null) desc, (e.cover_id is not null) desc, e.id;
 
+-- Old keys keep resolving: works/authors merged here, and Open Library's own redirects.
 insert into redirects (ol_key, target)
 select 'OL' || dup || 'W', 'OL' || canon || 'W' from wm
 union all
-select 'OL' || dup || 'A', 'OL' || canon || 'A' from am;
+select 'OL' || dup || 'A', 'OL' || canon || 'A' from am
+on conflict do nothing;
+insert into redirects (ol_key, target)
+select 'OL' || r.src || 'W', w.ol_key
+from redir r join works w on w.id = coalesce((select canon from wm where dup = r.dst), r.dst)
+where r.kind = 'w'
+on conflict do nothing;
+insert into redirects (ol_key, target)
+select 'OL' || r.src || 'A', a.ol_key
+from redir r join authors a on a.id = coalesce((select canon from am where dup = r.dst), r.dst)
+where r.kind = 'a'
+on conflict do nothing;
 
 insert into subjects (name, work_count)
 select s, count(*) from works, unnest(subjects) s group by s;
@@ -439,10 +559,13 @@ select s, count(*) from works, unnest(subjects) s group by s;
 analyze authors; analyze works; analyze work_authors; analyze editions; analyze isbns; analyze redirects; analyze subjects;
 
 select (select count(*) from works) as works,
+       (select count(*) from works where id >= 1000000000) as tbdb_works,
+       (select count(*) from works where low_content) as low_content,
        (select count(*) from authors) as authors,
        (select count(*) from editions) as editions,
        (select count(*) from editions where work_id is null) as editions_without_work,
        (select count(*) from isbns) as isbns,
        (select count(*) from wm) as works_merged,
        (select count(*) from am) as authors_merged,
+       (select count(*) from redirects) as redirects,
        (select count(*) from subjects) as subjects;

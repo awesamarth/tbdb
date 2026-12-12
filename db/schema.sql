@@ -62,6 +62,7 @@ create table if not exists works (
   ratings_count       integer not null default 0,
   ratings_avg         real,
   popularity          real not null default 0,
+  low_content         boolean not null default false, -- blank notebooks, planners, puzzle books
   search_vector       tsvector generated always as (
     setweight(to_tsvector('simple', coalesce(title, '')), 'A') ||
     setweight(to_tsvector('simple', coalesce(subtitle, '')), 'B') ||
@@ -70,6 +71,8 @@ create table if not exists works (
   embedding           vector(768),                  -- reserved for semantic search / similar_books
   updated_at          timestamptz not null default now()
 );
+
+alter table works add column if not exists low_content boolean not null default false;
 
 create index if not exists works_search_idx on works using gin (search_vector);
 create index if not exists works_title_trgm on works using gin (title gin_trgm_ops);

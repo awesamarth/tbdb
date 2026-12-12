@@ -12,6 +12,7 @@
  *   node scripts/build-catalog.ts --only authors      # run authors, works, editions in parallel
  *   node scripts/build-catalog.ts --only works
  *   node scripts/build-catalog.ts --only editions
+ *   node scripts/build-catalog.ts --only redirects
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
@@ -246,7 +247,26 @@ async function editions() {
   log(`e_raw: ${w.rows.toLocaleString()}`);
 }
 
-const steps: Record<string, () => Promise<void>> = { authors, works, editions };
+/** Open Library's merged works/authors: old id -> surviving id (followed by db/build-catalog.sql). */
+async function redirects() {
+  await psql(`drop table if exists ol_redirects;
+    create unlogged table ol_redirects (kind char(1), src bigint, dst bigint);`);
+  const w = new Copy("ol_redirects");
+  const key = /^\/(works|authors|books)\/OL(\d+)[WAM]$/;
+  for await (const line of lines(dump("redirects"))) {
+    if (w.rows >= LIMIT) break;
+    const from = key.exec(line.split("\t", 2)[1] ?? "");
+    if (!from) continue;
+    const to = key.exec(doc(line)?.location ?? "");
+    if (!to || to[1] !== from[1]) continue;
+    await w.row([from[1]![0], from[2], to[2]]);
+  }
+  await w.close();
+  await psql("create index on ol_redirects (kind, src); analyze ol_redirects;");
+  log(`ol_redirects: ${w.rows.toLocaleString()}`);
+}
+
+const steps: Record<string, () => Promise<void>> = { authors, works, editions, redirects };
 const only = args.only?.split(",") ?? Object.keys(steps);
 for (const s of only) {
   if (!steps[s]) throw new Error(`unknown step ${s}`);
