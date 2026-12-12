@@ -136,6 +136,8 @@ from (select p.x, p.y, name_covered(ay.toks, ax.toks) as c_yx, name_covered(ax.t
       from a_pairs p join a_base ax on ax.id = p.x join a_base ay on ay.id = p.y
       where ax.nn <> ay.nn) p
 where c_yx or c_xy;
+create index on a_edges (b);
+analyze a_edges;
 -- A short name that fits two different fuller names ("J. Smith": John / James) stays separate.
 delete from a_edges e
 using (select distinct e1.b
@@ -246,6 +248,7 @@ drop table if exists orphan_key, e_work, e_orph, e_syn cascade;
 create unlogged table e_work as
 select e.id, c.canon as work_id from e_raw e left join w_canon c on c.id = e.work_id;
 create index on e_work (id);
+analyze e_work;
 
 -- Editions without a work: first author (surviving id) and title keys
 create unlogged table e_orph as
