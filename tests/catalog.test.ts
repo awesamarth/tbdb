@@ -108,15 +108,20 @@ describe("REST API", () => {
     expect(b.status).toBe(200);
   });
 
-  test("ISBNs outside the curated catalog come from the full Open Library table", async () => {
-    const [row] = await sql`
-      select o.isbn13::text as isbn13, o.title from ol_isbn o
-      where not exists (select 1 from isbns i where i.isbn13 = o.isbn13::text) limit 1`.catch(() => []);
-    if (!row) return; // ol_isbn not loaded
-    const a = await get(`/v1/isbn/${row.isbn13}`);
-    expect(a.status).toBe(200);
-    expect(a.body.source).toBe("openlibrary");
-    expect(a.body.edition.title).toBe(row.title);
+  test("editions Open Library never grouped get a TBDB work (TB key, no Open Library id)", async () => {
+    const [row] = await sql`select id, ol_key from works where id >= 1000000000 limit 1`;
+    if (!row) return; // curated slice only
+    const byKey = await get(`/v1/works/${row.ol_key}`);
+    expect(byKey.status).toBe(200);
+    expect(byKey.body.id).toBe(Number(row.id));
+    expect(byKey.body.openlibrary_id).toBeNull();
+    const eds = await get(`/v1/works/${row.ol_key}/editions?limit=1`);
+    expect(eds.body.results.length).toBe(1);
+  });
+
+  test("search leaves blank notebooks and puzzle books out of the top results", async () => {
+    const { body } = await get("/v1/search?q=notebook&limit=10");
+    for (const w of body.results) expect(w.title).not.toMatch(/dot[ -]?grid|lined|blank|college ruled/i);
   });
 
   test("invalid ISBN is a 400, unknown ids are 404s", async () => {

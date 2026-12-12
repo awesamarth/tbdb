@@ -35,6 +35,7 @@ create table if not exists authors (
 );
 
 create index if not exists authors_name_trgm on authors using gin (name gin_trgm_ops);
+create index if not exists authors_known_name_trgm on authors using gin (name gin_trgm_ops) where work_count >= 3;
 
 -- ---------------------------------------------------------------------------
 -- Works: the abstract book ("Dune"), independent of any printing
@@ -75,7 +76,12 @@ create table if not exists works (
 alter table works add column if not exists low_content boolean not null default false;
 
 create index if not exists works_search_idx on works using gin (search_vector);
-create index if not exists works_title_trgm on works using gin (title gin_trgm_ops);
+-- "Hot" works (read on Open Library or in 3+ editions, not low-content) are searched first;
+-- the predicate must match HOT in src/catalog.ts.
+create index if not exists works_hot_search_idx on works using gin (search_vector)
+  where (popularity > 0 or edition_count >= 3) and not low_content;
+create index if not exists works_hot_title_trgm on works using gin (title gin_trgm_ops)
+  where (popularity > 0 or edition_count >= 3) and not low_content;
 create index if not exists works_popularity_idx on works (popularity desc);
 create index if not exists works_subjects_idx on works using gin (subjects);
 
@@ -129,6 +135,8 @@ create table if not exists subjects (
 );
 
 create index if not exists subjects_name_trgm on subjects using gin (name gin_trgm_ops);
+create index if not exists subjects_lower_idx on subjects (lower(name));
+create index if not exists subjects_count_idx on subjects (work_count desc);
 
 -- ---------------------------------------------------------------------------
 -- Redirects: duplicate works merged by TBDB (and, later, Open Library merges).
