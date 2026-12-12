@@ -103,8 +103,20 @@ describe("REST API", () => {
     const a = await get(`/v1/isbn/${row.isbn13}`);
     expect(a.status).toBe(200);
     expect(a.body.edition.isbn_13).toContain(row.isbn13);
+    expect(a.body.source).toBe("tbdb");
     const b = await get(`/v1/isbn/${row.isbn10}`);
     expect(b.status).toBe(200);
+  });
+
+  test("ISBNs outside the curated catalog come from the full Open Library table", async () => {
+    const [row] = await sql`
+      select o.isbn13::text as isbn13, o.title from ol_isbn o
+      where not exists (select 1 from isbns i where i.isbn13 = o.isbn13::text) limit 1`.catch(() => []);
+    if (!row) return; // ol_isbn not loaded
+    const a = await get(`/v1/isbn/${row.isbn13}`);
+    expect(a.status).toBe(200);
+    expect(a.body.source).toBe("openlibrary");
+    expect(a.body.edition.title).toBe(row.title);
   });
 
   test("invalid ISBN is a 400, unknown ids are 404s", async () => {

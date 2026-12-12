@@ -26,5 +26,7 @@
     "noUnusedLocals": false,
     "noUnusedParameters": false,
     "noPropertyAccessFromIndexSignature": false
-  }
+  },
+  // bench/ holds one-off measurement scripts (one imports the separate goodreads-api repo)
+  "exclude": ["bench", "node_modules"]
 }

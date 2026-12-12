@@ -158,8 +158,14 @@ export function createMcpServer() {
     async ({ isbn }) => {
       if (!catalog.normalizeIsbn(isbn)) return fail(`"${isbn}" is not a valid ISBN-10 or ISBN-13.`);
       const hit = await catalog.lookupIsbn(isbn);
-      if (!hit) return fail(`ISBN ${isbn} is not in the catalog yet.`);
-      return ok({ isbn13: hit.isbn13, edition: compactEdition(hit.edition), book: hit.work ? compactWork(hit.work) : null });
+      if (!hit) return fail(`ISBN ${isbn} wasn't found in TBDB, Open Library or the Library of Congress.`);
+      return ok({
+        isbn13: hit.isbn13,
+        source: hit.source,
+        authors: hit.authors,
+        edition: compactEdition(hit.edition),
+        book: hit.work ? compactWork(hit.work) : null,
+      });
     },
   );
 

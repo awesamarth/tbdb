@@ -135,3 +135,7 @@ create table if not exists redirects (
   ol_key  text primary key,
   target  text not null
 );
+
+
+-- ISBNs outside the curated catalog
+\ir isbn-tables.sql

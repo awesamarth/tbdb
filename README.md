@@ -11,12 +11,13 @@ the next generation of reading apps and agents.
 
 ## Status
 
-Early, and live at **https://tbdb.awesamarth.dev**. ~96k of the most-read books, 1.25M editions, 963k ISBNs, bootstrapped from the
-[Open Library data dumps](https://openlibrary.org/developers/dumps) (CC0), deduplicated and
-cleaned, and ranked by Open Library reading-log and ratings activity.
+Early, and live at **https://tbdb.awesamarth.dev**. ~96k of the most-read books, 1.25M editions and
+963k ISBNs, cleaned and deduplicated from the [Open Library data dumps](https://openlibrary.org/developers/dumps) (CC0)
+and ranked by reading activity. ISBN lookup covers more: every ISBN in the full Open Library dump
+(~35M), plus the Library of Congress catalog for books Open Library doesn't have yet.
 
-Next: the full catalog (40M+ editions), user shelves and ratings with Goodreads CSV import,
-and OAuth so third-party apps can use them with the reader's permission.
+On 8,478 ISBNs from real Goodreads libraries, ISBN lookup finds 85%; Open Library finds
+81%. For books published since 2025 the gap is wider (about 72% vs 52%).
 
 ## MCP
 
@@ -52,7 +53,7 @@ duplicates keep resolving through redirects.
 | `GET /v1/works/{id}/editions?language=eng` | Editions of a book |
 | `GET /v1/works/{id}/similar` | Similar books |
 | `GET /v1/editions/{id}` | One edition |
-| `GET /v1/isbn/{isbn}` | ISBN-10 or ISBN-13 → edition + book |
+| `GET /v1/isbn/{isbn}` | ISBN-10 or ISBN-13 → edition + book. `source` says where it came from (below) |
 | `GET /v1/authors?q=` | Author search |
 | `GET /v1/authors/{id}` | Author details |
 | `GET /v1/authors/{id}/works` | An author's books, most popular first |
@@ -63,6 +64,10 @@ curl 'https://tbdb.awesamarth.dev/v1/search?q=harry%20poter&limit=3'
 curl  https://tbdb.awesamarth.dev/v1/isbn/0441172717
 curl 'https://tbdb.awesamarth.dev/v1/search?mode=vibe&q=hard%20sci-fi%20about%20first%20contact'
 ```
+
+ISBN `source`: `tbdb` (the curated catalog: full book record), `openlibrary` (the full Open Library
+dump: edition, authors, and the book record when it's in the curated catalog) or `loc` (Library of
+Congress, looked up on first request and cached: title, authors, publisher, year, pages, language).
 
 Fair-use rate limits: 120 requests/min per IP, 30/min for vibe search (`X-RateLimit-*` headers).
 
@@ -114,7 +119,8 @@ local catalog database.
 
 ## Data and license
 
-Code: MIT. Book data: [Open Library](https://openlibrary.org) (CC0). Covers are served by the
+Code: MIT. Book data: [Open Library](https://openlibrary.org) (CC0) and the
+[Library of Congress](https://www.loc.gov) catalog (public domain). Covers are served by the
 Open Library Covers API. Ratings and reading counts come from Open Library readers and are a
 rough signal, not Goodreads ratings.
 

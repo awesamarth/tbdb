@@ -3,6 +3,7 @@
  */
 import { sql } from "./db";
 import { SearchUnavailable, semanticNeighbours, semanticSearch } from "./search";
+import { type ExternalEdition, lookupExternal } from "./sources";
 
 // ---------------------------------------------------------------------------
 // Response types
@@ -37,8 +38,9 @@ export type Work = WorkSummary & {
 };
 
 export type Edition = {
-  id: number;
-  openlibrary_id: string;
+  /** null for editions that came from a catalog other than Open Library */
+  id: number | null;
+  openlibrary_id: string | null;
   work_id: number | null;
   title: string;
   subtitle: string | null;
@@ -454,14 +456,71 @@ export async function getEdition(idOrKey: string): Promise<Edition | null> {
   return r ? toEdition(r) : null;
 }
 
-export async function lookupIsbn(raw: string): Promise<{ isbn13: string; edition: Edition; work: Work | null } | null> {
+/**
+ * Where an ISBN was found: "tbdb" (curated catalog), "openlibrary" (the full Open Library dump),
+ * "loc" (Library of Congress) or "prh" (Penguin Random House).
+ */
+export type IsbnSource = "tbdb" | "openlibrary" | "loc" | "prh";
+export type IsbnHit = { isbn13: string; source: IsbnSource; edition: Edition; work: Work | null; authors: string[] };
+
+const MISS_TTL_DAYS = 7;
+
+function editionFrom(isbn13: string, e: ExternalEdition | any, ids?: { id: number; work_id: number | null; cover_id: number | null }): Edition {
+  return {
+    id: ids?.id ?? null,
+    openlibrary_id: ids ? `OL${ids.id}M` : null,
+    work_id: ids?.work_id ?? null,
+    title: e.title ?? e.work_title ?? "",
+    subtitle: e.subtitle ?? null,
+    publishers: e.publishers ?? [],
+    publish_date: e.publish_date ?? null,
+    publish_year: e.publish_year ?? null,
+    number_of_pages: e.pages ?? null,
+    physical_format: e.format ?? null,
+    languages: e.languages ?? [],
+    isbn_13: [isbn13],
+    isbn_10: [],
+    cover: coverUrls(ids?.cover_id ?? null),
+    identifiers: {},
+  };
+}
+
+export async function lookupIsbn(raw: string, opts: { external?: boolean } = {}): Promise<IsbnHit | null> {
   const isbn13 = normalizeIsbn(raw);
   if (!isbn13) return null;
+
+  // 1. Curated catalog
   const [r] = await sql`select e.* from isbns i join editions e on e.id = i.edition_id where i.isbn13 = ${isbn13}`;
-  if (!r) return null;
-  const edition = toEdition(r);
-  const work = edition.work_id ? await getWork(String(edition.work_id)) : null;
-  return { isbn13, edition, work };
+  if (r) {
+    const edition = toEdition(r);
+    const work = edition.work_id ? await getWork(String(edition.work_id)) : null;
+    return { isbn13, source: "tbdb", edition, work, authors: work?.authors.map((a) => a.name) ?? [] };
+  }
+
+  // 2. Full Open Library dump
+  const [o] = await sql`select * from ol_isbn where isbn13 = ${isbn13}::bigint`.catch(() => []);
+  if (o) {
+    const ids = { id: Number(o.edition_id), work_id: o.work_id == null ? null : Number(o.work_id), cover_id: o.cover_id == null ? null : Number(o.cover_id) };
+    const edition = editionFrom(isbn13, { ...o, pages: o.pages }, ids);
+    const work = ids.work_id ? await getWork(String(ids.work_id)) : null;
+    return { isbn13, source: "openlibrary", edition, work, authors: o.authors ?? [] };
+  }
+
+  // 3. Other catalogs, cached
+  const [c] = await sql`select * from external_isbn where isbn13 = ${isbn13}`;
+  if (c?.found) return { isbn13, source: c.source, edition: editionFrom(isbn13, c.data), work: null, authors: c.data.authors ?? [] };
+  if (c && Date.now() - new Date(c.fetched_at).getTime() < MISS_TTL_DAYS * 86_400_000) return null;
+  if (opts.external === false) return null;
+
+  const hit = await lookupExternal(isbn13).catch(() => "error" as const);
+  if (hit === "error") return null;
+  await sql`
+    insert into external_isbn (isbn13, found, source, data, fetched_at)
+    values (${isbn13}, ${Boolean(hit)}, ${hit?.source ?? null}, ${hit ? JSON.stringify(hit.edition) : null}::jsonb, now())
+    on conflict (isbn13) do update set found = excluded.found, source = excluded.source, data = excluded.data, fetched_at = now()`.catch(
+    (e) => console.error("external_isbn cache write failed:", e.message),
+  );
+  return hit ? { isbn13, source: hit.source, edition: editionFrom(isbn13, hit.edition), work: null, authors: hit.edition.authors } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -527,6 +586,7 @@ export async function stats() {
            (select count(*) from editions)::int as editions,
            (select count(*) from authors)::int as authors,
            (select count(*) from isbns)::int as isbns,
+           coalesce((select reltuples::bigint from pg_class where relname = 'ol_isbn'), 0) as isbns_full,
            (select count(*) from subjects)::int as subjects`;
   return r;
 }
