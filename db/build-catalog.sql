@@ -23,9 +23,9 @@
 \set ON_ERROR_STOP on
 \timing on
 set client_min_messages = warning;
-set work_mem = '1GB';
+set work_mem = '256MB';               -- per sort/hash node and worker: keep the Mac out of swap
 set maintenance_work_mem = '4GB';
-set max_parallel_workers_per_gather = 6;
+set max_parallel_workers_per_gather = 4;
 \ir functions.sql
 \ir clean-functions.sql
 
@@ -108,13 +108,13 @@ delete from a_titles where length(k) < 5 or k in (select t from generic_titles);
 create index on a_titles (sur, k);
 analyze a_titles;
 
--- Author pairs sharing a title key within a surname group of at most 200; n = shared titles.
+-- Author pairs sharing a title key within a surname group of at most 50; n = shared titles.
 create unlogged table a_pairs as
 select x, y, count(distinct k) as n
 from (select t1.author_id as x, t2.author_id as y, t1.k
       from a_titles t1
       join a_titles t2 on t2.sur = t1.sur and t2.k = t1.k and t2.author_id > t1.author_id
-      where (t1.sur, t1.k) in (select sur, k from a_titles group by 1, 2 having count(*) between 2 and 200)) z
+      where (t1.sur, t1.k) in (select sur, k from a_titles group by 1, 2 having count(*) between 2 and 50)) z
 group by x, y;
 analyze a_pairs;
 drop table a_titles;
