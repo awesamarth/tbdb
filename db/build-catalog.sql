@@ -274,8 +274,9 @@ analyze wa_m;
 -- ===========================================================================
 -- 2. Works
 -- ===========================================================================
-drop table if exists w_base, e_cnt, wm, w_canon cascade;
+drop table if exists w_base, e_cnt, e_key, wm, w_canon cascade;
 delete from w_raw where id >= 1000000000;   -- TBDB works from a previous run (section 3)
+delete from wa_m where work_id >= 1000000000;
 
 create unlogged table e_cnt as
 select work_id, count(*) as n from e_raw where work_id is not null group by 1;
@@ -300,12 +301,30 @@ create index on w_base (id);
 analyze w_base;
 drop table e_cnt;
 
+-- What the work's editions are called, by majority. Open Library often files each volume of a
+-- series as a work titled only with the series ("The Unbeatable Squirrel Girl"), with the volume
+-- in the edition titles ("... Vol. 8: My Best Friend's Squirrel"); such works must not merge.
+create unlogged table e_key as
+select work_id, k as ek
+from (select e.work_id, work_key(e.title, e.subtitle, coalesce(ab.toks[cardinality(ab.toks)], '')) as k,
+             row_number() over (partition by e.work_id order by count(*) desc, 2) as rn
+      from e_raw e
+      join w_base w on w.id = e.work_id
+      left join a_base ab on ab.id = w.a1
+      where e.title is not null
+      group by e.work_id, 2) x
+where rn = 1;
+create index on e_key (work_id);
+analyze e_key;
+
 create unlogged table wm as
 select id as dup, canon
-from (select id, first_value(id) over (partition by a1, k order by score desc, eds desc, id) as canon
-      from w_base where a1 is not null and length(k) >= 3) x
+from (select w.id, first_value(w.id) over (partition by w.a1, w.k, coalesce(ek.ek, w.k) order by w.score desc, w.eds desc, w.id) as canon
+      from w_base w left join e_key ek on ek.work_id = w.id
+      where w.a1 is not null and length(w.k) >= 3) x
 where id <> canon;
 create index on wm (dup);
+drop table e_key;
 analyze wm;
 select count(*) as works_merged from wm;
 
