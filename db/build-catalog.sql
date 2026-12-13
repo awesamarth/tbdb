@@ -184,6 +184,41 @@ create unlogged table am as
 select l.id as dup, n.id as canon from a_lab l join a_node n on n.r = l.l where l.id <> n.id;
 create index on am (dup);
 analyze am;
+-- Groups can chain through short names ("A. Smith" links Andrew Smith and Aaron Smith).
+-- Keep a merge only when the merged name fits the survivor's name (or the reverse), or they
+-- share an authority id. Split-off authors regroup only with exact name matches from the same
+-- group, and a short name that also fits a split-off author stays separate (ambiguous).
+drop table if exists am_bad, am_regroup;
+create unlogged table am_bad as
+select m.dup, m.canon
+from am m join a_base d on d.id = m.dup join a_base c on c.id = m.canon
+where d.nn <> c.nn
+  and not name_covered(d.toks, c.toks) and not name_covered(c.toks, d.toks)
+  and not coalesce(d.wikidata = c.wikidata, false)
+  and not coalesce(d.viaf = c.viaf, false)
+  and not coalesce(d.isni = c.isni, false);
+create index on am_bad (canon);
+analyze am_bad;
+insert into am_bad
+select distinct m.dup, m.canon
+from am m
+join a_base d on d.id = m.dup
+join am_bad b on b.canon = m.canon
+join a_base x on x.id = b.dup
+where m.dup not in (select dup from am_bad)
+  and d.nn <> x.nn and name_covered(d.toks, x.toks)
+  and not exists (select 1 from a_base c where c.id = m.canon
+                  and (coalesce(d.wikidata = c.wikidata, false) or coalesce(d.viaf = c.viaf, false) or coalesce(d.isni = c.isni, false)));
+create unlogged table am_regroup as
+select dup, new_canon
+from (select b.dup, first_value(b.dup) over (partition by b.canon, d.nn order by d.work_n desc, b.dup) as new_canon
+      from am_bad b join a_base d on d.id = b.dup) x
+where dup <> new_canon;
+select (select count(*) from am_bad) as merges_undone, (select count(*) from am_regroup) as regrouped_by_exact_name;
+delete from am using am_bad b where am.dup = b.dup;
+insert into am (dup, canon) select dup, new_canon from am_regroup;
+drop table am_bad, am_regroup;
+analyze am;
 select count(*) as authors_merged from am;
 drop table a_pairs, a_und, a_lab, a_node, a_edges;
 
