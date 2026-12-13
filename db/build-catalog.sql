@@ -61,6 +61,7 @@ drop table e_redir;
 -- 1. Authors
 -- ===========================================================================
 drop table if exists a_base, a_titles, a_pairs, a_edges, a_node, a_lab, a_und, am, wa_m cascade;
+set client_min_messages = notice;
 
 create unlogged table a_base as
 select a.id,
@@ -70,6 +71,8 @@ select a.id,
        a.wikidata,
        nullif(a.remote_ids->>'viaf', '') as viaf,
        nullif(a.remote_ids->>'isni', '') as isni,
+       ol_year(a.birth_date) as born,
+       ol_year(a.death_date) as died,
        coalesce(c.n, 0) as work_n
 from a_raw a
 left join (select author_id, count(*) as n from wa_raw group by 1) c on c.author_id = a.id;
@@ -135,7 +138,7 @@ where x.id <> x.anchor and an.toks[cardinality(an.toks)] = x.toks[cardinality(x.
 insert into a_edges
 select p.x, p.y, 'name'
 from a_pairs p join a_base ax on ax.id = p.x join a_base ay on ay.id = p.y
-where length(ax.nn) >= 4 and ax.nn = ay.nn;
+where length(ax.nn) >= 4 and ax.nn = ay.nn and p.n >= least(2, ax.work_n, ay.work_n);
 insert into a_edges
 select case when c_yx then p.x else p.y end, case when c_yx then p.y else p.x end, 'cov'
 from (select p.x, p.y, name_covered(ay.toks, ax.toks) as c_yx, name_covered(ax.toks, ay.toks) as c_xy
@@ -155,6 +158,15 @@ using (select distinct e1.b
        where e1.kind = 'cov' and x1.nn <> x2.nn
          and not name_covered(x1.toks, x2.toks) and not name_covered(x2.toks, x1.toks)) bad
 where e.b = bad.b and e.kind = 'cov';
+-- Evidence against: different life dates (> 2 years apart) or different authority ids mean
+-- different people, whatever the names and titles say. (tbdb.use_death = off holds death
+-- years out of the rules, to measure them independently.)
+delete from a_edges e using a_base x, a_base y
+where x.id = e.a and y.id = e.b and e.kind in ('name', 'cov')
+  and (abs(x.born - y.born) > 2
+       or (coalesce(current_setting('tbdb.use_death', true), 'on') <> 'off' and abs(x.died - y.died) > 2)
+       or (x.viaf ~ '^\d+$' and y.viaf ~ '^\d+$' and x.viaf <> y.viaf)
+       or (x.wikidata ~ '^Q\d+$' and y.wikidata ~ '^Q\d+$' and x.wikidata <> y.wikidata));
 select kind, count(*) as author_edges from a_edges group by 1 order by 1;
 
 -- Connected groups by label propagation; the group's most prolific author survives.
@@ -178,14 +190,33 @@ begin
     exit when not found;
   end loop;
 end $$;
+-- Groups chained into a conflict (Alan Jones 1933 - undated Alan Jones - Alan Jones 1948):
+-- first drop name/initial edges touching records with no dates or ids, then, if a group still
+-- conflicts, all of its name/initial edges.
+create or replace procedure split_conflicts(strict boolean) language plpgsql as $$
+declare use_death boolean := coalesce(current_setting('tbdb.use_death', true), 'on') <> 'off';
+begin
+  drop table if exists a_badgrp;
+  create unlogged table a_badgrp as
+  select l.l from a_lab l join a_base b on b.id = l.id
+  group by l.l
+  having max(b.born) - min(b.born) > 2
+      or (use_death and max(b.died) - min(b.died) > 2)
+      or count(distinct b.viaf) filter (where b.viaf ~ '^\d+$') > 1
+      or count(distinct b.wikidata) filter (where b.wikidata ~ '^Q\d+$') > 1;
+  raise notice 'conflicting groups (strict=%): %', strict, (select count(*) from a_badgrp);
+  delete from a_edges e
+  using a_lab l, a_badgrp g, a_base x, a_base y
+  where l.id = e.a and g.l = l.l and x.id = e.a and y.id = e.b and e.kind in ('name', 'cov')
+    and (strict
+         or (x.born is null and x.died is null and x.viaf is null and x.wikidata is null)
+         or (y.born is null and y.died is null and y.viaf is null and y.wikidata is null));
+  drop table a_badgrp;
+end $$;
 call author_groups();
--- A group holding two different Wikidata people was joined by a name edge: drop name/initial
--- edges inside such groups and regroup.
-delete from a_edges e
-using (select l.id from a_lab l
-       where l.l in (select l2.l from a_lab l2 join a_base b on b.id = l2.id
-                     where b.wikidata ~ '^Q\d+$' group by l2.l having count(distinct b.wikidata) > 1)) bad
-where e.kind in ('cov', 'name') and (e.a = bad.id or e.b = bad.id);
+call split_conflicts(false);
+call author_groups();
+call split_conflicts(true);
 call author_groups();
 
 create unlogged table am as
@@ -228,7 +259,7 @@ insert into am (dup, canon) select dup, new_canon from am_regroup;
 drop table am_bad, am_regroup;
 analyze am;
 select count(*) as authors_merged from am;
-drop table a_pairs, a_und, a_lab, a_node, a_edges;
+drop table a_pairs, a_und, a_lab, a_node;
 
 -- Work-author links on surviving authors
 create unlogged table wa_m as
