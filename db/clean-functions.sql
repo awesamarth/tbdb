@@ -48,7 +48,8 @@ declare
   full_hit boolean := false;
   i int; j int; hit int;
 begin
-  if cardinality(b) = 0 or cardinality(a) = 0 or cardinality(b) > cardinality(a) then return false; end if;
+  -- a bare surname ("Fitzgerald") is too weak to merge on
+  if cardinality(b) < 2 or cardinality(a) = 0 or cardinality(b) > cardinality(a) then return false; end if;
   if length(a[cardinality(a)]) < 3 or not (a[cardinality(a)] = any(b)) then return false; end if;
   for i in 1..cardinality(b) loop
     hit := 0;
@@ -58,8 +59,8 @@ begin
     if hit > 0 then
       if length(b[i]) >= 3 then full_hit := true; end if;
     else
-      for j in 1..cardinality(a) loop                     -- then initials, both directions
-        if not used[j] and ((length(b[i]) = 1 and left(a[j], 1) = b[i]) or (length(a[j]) = 1 and left(b[i], 1) = a[j])) then
+      for j in 1..cardinality(a) loop                     -- then b's initial for a's full name (never the reverse)
+        if not used[j] and length(b[i]) = 1 and left(a[j], 1) = b[i] then
           hit := j; exit;
         end if;
       end loop;

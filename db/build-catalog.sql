@@ -90,23 +90,29 @@ select norm_key(x) from unnest(array[
 ]) x on conflict do nothing;
 
 
--- Distinctive title keys per author (shared titles are the evidence for name merges).
+-- Distinctive title keys per author (shared titles are the evidence for name merges), filed
+-- under the surname and under the first name token, so reversed names ("Fitzgerald Scott")
+-- meet too. Comparing within a surname keeps famous titles usable: "Pet Sematary" has many
+-- credited people, but few named King.
 create unlogged table a_titles as
-select distinct wa.author_id, title_key(w.title, coalesce(a.toks[cardinality(a.toks)], '')) as k
-from wa_raw wa
-join w_raw w on w.id = wa.work_id
-join a_base a on a.id = wa.author_id
-where w.title is not null;
-delete from a_titles where length(k) < 8 or k in (select t from generic_titles);
-create index on a_titles (k);
+select distinct wa.author_id, s.sur, title_key(w.title, a.toks[cardinality(a.toks)]) as k
+from a_base a
+cross join lateral (select distinct x as sur from unnest(array[a.toks[cardinality(a.toks)], a.toks[1]]) x
+                    where length(x) >= 3) s
+join wa_raw wa on wa.author_id = a.id
+join w_raw w on w.id = wa.work_id and w.title is not null and w.id < 1000000000;
+delete from a_titles where length(k) < 5 or k in (select t from generic_titles);
+create index on a_titles (sur, k);
 analyze a_titles;
 
--- Author pairs that share a title key held by at most 30 authors.
+-- Author pairs sharing a title key within a surname group of at most 200; n = shared titles.
 create unlogged table a_pairs as
-select distinct t1.author_id as x, t2.author_id as y
-from a_titles t1
-join a_titles t2 on t2.k = t1.k and t2.author_id > t1.author_id
-where t1.k in (select k from a_titles group by k having count(*) between 2 and 30);
+select x, y, count(distinct k) as n
+from (select t1.author_id as x, t2.author_id as y, t1.k
+      from a_titles t1
+      join a_titles t2 on t2.sur = t1.sur and t2.k = t1.k and t2.author_id > t1.author_id
+      where (t1.sur, t1.k) in (select sur, k from a_titles group by 1, 2 having count(*) between 2 and 200)) z
+group by x, y;
 analyze a_pairs;
 drop table a_titles;
 
@@ -134,7 +140,9 @@ insert into a_edges
 select case when c_yx then p.x else p.y end, case when c_yx then p.y else p.x end, 'cov'
 from (select p.x, p.y, name_covered(ay.toks, ax.toks) as c_yx, name_covered(ax.toks, ay.toks) as c_xy
       from a_pairs p join a_base ax on ax.id = p.x join a_base ay on ay.id = p.y
-      where ax.nn <> ay.nn) p
+      -- one shared title is enough for a one-book name variant; otherwise two (a single
+      -- misattributed edition must not merge two people)
+      where ax.nn <> ay.nn and p.n >= least(2, ax.work_n, ay.work_n)) p
 where c_yx or c_xy;
 create index on a_edges (b);
 analyze a_edges;
