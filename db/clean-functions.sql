@@ -136,3 +136,29 @@ language sql immutable parallel safe as $$
       || 'coloring pages|kakuro|cryptogram|large print puzzle)\M'),
     false)
 $$;
+
+-- Work matching key: main title and subtitle, both without edition noise. The subtitle only
+-- drops when it is a bare descriptor ("a novel", "a memoir", "roman") or edition packaging;
+-- otherwise it tells books apart ("Dog Man: A Tale of Two Kitties" vs "Dog Man: Brawl of
+-- the Wild", "A Wizard of Earthsea: A Graphic Novel").
+create or replace function work_key(title text, subtitle text, surname text) returns text
+language plpgsql immutable parallel safe as $$
+declare
+  main text := title;
+  sub text := nullif(btrim(subtitle), '');
+begin
+  if title is null then return null; end if;
+  if sub is null and position(': ' in title) > 0 then
+    main := split_part(title, ': ', 1);
+    sub := nullif(btrim(substr(title, length(main) + 3)), '');
+  end if;
+  if sub is not null then
+    sub := btrim(lower(unaccent(sub)), ' .,;:-');
+    if sub ~ '^((an?|une?|un|el|la|il|ein|eine)\s+)?(novel|novella|novelette|romance|memoir|story|tale|play|poem|comedy|tragedy|thriller|mystery|biography|autobiography|roman|novela|romanzo|erzahlung|kriminalroman)s?(\s+(in|of)\s+[[:alpha:]]+)?$'
+       or sub ~ ('^((an?|the)\s+)?' || edition_noise() || '\M')
+       or (length(surname) >= 3 and sub ~ ('^(by\s+)?[^,;]*' || surname || '$')) then
+      sub := null;
+    end if;
+  end if;
+  return title_key(main, surname) || coalesce('|' || nullif(norm_key(sub), ''), '');
+end $$;

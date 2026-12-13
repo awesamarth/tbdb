@@ -12,9 +12,9 @@
 --        - one name is a less specific form of the other ("F. Fitzgerald", "Fitzgerald Scott"
 --          -> "F. Scott Fitzgerald") and they share a distinctive book title. A short name that
 --          fits two different people ("J. Smith": John and James) is left alone.
---   2. Duplicate works: the same title key (main title without edition noise such as
---      "(Korean Edition)" or "- Reader's Library Classic") and the same first author fold into
---      the most-read record. Generic titles ("Poems", "Works") must match in full.
+--   2. Duplicate works: the same title and subtitle (without edition noise such as
+--      "(Korean Edition)" or "- Reader's Library Classic", and without bare descriptors such
+--      as "a novel") and the same first author fold into the most-read record.
 --   3. Editions without a work attach to a matching work, or get a new TBDB work
 --      (id >= 1,000,000,000, key TB<n>W) shared by editions of the same title and author.
 --   4. Descriptions lose catalogue markup, subjects are classified and canonically cased,
@@ -283,12 +283,12 @@ create index on e_cnt (work_id);
 
 create unlogged table w_base as
 select id, a1, score, eds,
-       case when tk in (select t from generic_titles) or length(tk) < 4
+       case when split_part(tk, '|', 1) in (select t from generic_titles) or length(tk) < 4
             then norm_key(title || ' ' || coalesce(subtitle, '')) else tk end as k
 from (
   select w.id, w.title, w.subtitle, f.author_id as a1,
          coalesce(p.score, 0) as score, coalesce(c.n, 0) as eds,
-         title_key(w.title, coalesce(ab.toks[cardinality(ab.toks)], '')) as tk
+         work_key(w.title, w.subtitle, coalesce(ab.toks[cardinality(ab.toks)], '')) as tk
   from w_raw w
   left join (select distinct on (work_id) work_id, author_id from wa_m order by work_id, position, author_id) f on f.work_id = w.id
   left join a_base ab on ab.id = f.author_id
@@ -327,11 +327,11 @@ analyze e_work;
 -- Editions without a work: first author (surviving id) and title keys
 create unlogged table e_orph as
 select id, title, subtitle, publishers, author_ids, a1,
-       case when tk in (select t from generic_titles) or length(tk) < 4
+       case when split_part(tk, '|', 1) in (select t from generic_titles) or length(tk) < 4
             then norm_key(coalesce(title, '') || ' ' || coalesce(subtitle, '')) else tk end as k
 from (
   select e.id, e.title, e.subtitle, e.publishers, e.author_ids, ab.id as a1,
-         title_key(e.title, coalesce(ab.toks[cardinality(ab.toks)], '')) as tk
+         work_key(e.title, e.subtitle, coalesce(ab.toks[cardinality(ab.toks)], '')) as tk
   from e_raw e
   join e_work ew on ew.id = e.id and ew.work_id is null
   left join am on am.dup = e.author_ids[1]
