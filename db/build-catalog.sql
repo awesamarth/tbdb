@@ -307,7 +307,7 @@ drop table e_cnt;
 create unlogged table e_key as
 select work_id, k as ek
 from (select e.work_id, work_key(e.title, e.subtitle, coalesce(ab.toks[cardinality(ab.toks)], '')) as k,
-             row_number() over (partition by e.work_id order by count(*) desc, 2) as rn
+             row_number() over (partition by e.work_id order by count(*) desc, length(work_key(e.title, e.subtitle, coalesce(ab.toks[cardinality(ab.toks)], ''))) desc, 2) as rn
       from e_raw e
       join w_base w on w.id = e.work_id
       left join a_base ab on ab.id = w.a1
