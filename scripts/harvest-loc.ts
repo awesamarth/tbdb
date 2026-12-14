@@ -49,7 +49,8 @@ async function sru(query: string, start: number, max: number): Promise<string> {
       if (text.includes("<diag:message>") && max > 0) throw new Error(text.match(/<diag:message>([^<]*)/)![1]);
       return text;
     } catch (e: any) {
-      if (attempt >= 6) throw new Error(`${query} @${start}: ${e.message}`);
+      // LoC's answer for a bad record or a position past the end: retrying won't change it
+      if (attempt >= 6 || /Permanent system error|out of range/.test(e.message)) throw new Error(`${query} @${start}: ${e.message}`);
       await sleep(5_000 * 2 ** (attempt - 1)); // 5s, 10s, 20s, 40s, 80s
     }
   }
@@ -79,6 +80,29 @@ async function plan(): Promise<{ q: string; n: number }[]> {
 const pageFile = (q: string, start: number) =>
   join(PAGES, `${createHash("sha1").update(q).digest("hex").slice(0, 12)}-${String(start).padStart(5, "0")}.xml.gz`);
 
+/** A page fetched in smaller pieces; returns one response holding all the records that could be read. */
+async function pageInPieces(q: string, start: number): Promise<string> {
+  const recs: string[] = [];
+  const grab = (xml: string) => recs.push(...(xml.match(/<zs:record>[\s\S]*?<\/zs:record>/g) ?? []));
+  let skipped = 0;
+  for (let s = start; s < start + PAGE; s += 10) {
+    try {
+      grab(await sru(q, s, 10));
+    } catch {
+      for (let r = s; r < s + 10; r++) {
+        try {
+          grab(await sru(q, r, 1));
+        } catch (e: any) {
+          if (/out of range/.test(e.message)) break;
+          skipped++;
+        }
+      }
+    }
+  }
+  log(`${q} @${start}: recovered ${recs.length} records in pieces, ${skipped} unreadable`);
+  return `<zs:records>${recs.join("")}</zs:records>`;
+}
+
 async function harvest() {
   const queries = await plan();
   const total = queries.reduce((s, x) => s + x.n, 0);
@@ -92,7 +116,15 @@ async function harvest() {
     while (tasks.length) {
       const t = tasks.shift()!;
       try {
-        const xml = await sru(t.q, t.start, PAGE);
+        let xml: string;
+        try {
+          xml = await sru(t.q, t.start, PAGE);
+        } catch (e: any) {
+          // LoC fails some pages as a whole ("Permanent system error") because of one bad record:
+          // fetch that page 10 records, then 1 record at a time, and skip only what still fails.
+          if (!/Permanent system error/.test(e.message)) throw e;
+          xml = await pageInPieces(t.q, t.start);
+        }
         writeFileSync(pageFile(t.q, t.start), gzipSync(xml));
       } catch (e: any) {
         failed++;
