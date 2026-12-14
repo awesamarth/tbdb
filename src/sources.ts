@@ -47,13 +47,35 @@ function invertName(n: string) {
 }
 
 // ---------------------------------------------------------------------------- LoC
+export const LOC_SRU = "http://lx2.loc.gov:210/LCDB";
+export const LOC_UA = UA;
+
 export async function fromLoc(isbn13: string): Promise<ExternalEdition | null> {
-  const url = `http://lx2.loc.gov:210/LCDB?version=1.1&operation=searchRetrieve&query=bath.isbn=${isbn13}&maximumRecords=1&recordSchema=mods`;
+  const url = `${LOC_SRU}?version=1.1&operation=searchRetrieve&query=bath.isbn=${isbn13}&maximumRecords=1&recordSchema=mods`;
   const res = await fetch(url, { headers: { "user-agent": UA }, signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!res.ok) throw new Error(`LoC HTTP ${res.status}`);
   const xml = await res.text();
   if (!/<zs:numberOfRecords>[1-9]/.test(xml)) return null;
-  const mods = xml.slice(xml.indexOf("<mods"), xml.indexOf("</mods>"));
+  const rec = parseMods(xml.slice(xml.indexOf("<mods"), xml.indexOf("</mods>")));
+  if (!rec) return null;
+  const { lccn: _l, isbns: _i, author_dates: _d, subjects: _s, description: _x, ...edition } = rec;
+  return edition;
+}
+
+export type LocRecord = ExternalEdition & {
+  lccn: string | null;
+  /** every ISBN on the record, as ISBN-13 */
+  isbns: string[];
+  /** life dates per author, as written ("1947-"), parallel to authors */
+  author_dates: (string | null)[];
+  /** LC subject headings ("Vampires -- Fiction"), characters and genre terms ("Horror fiction") */
+  subjects: string[];
+  /** publisher's summary, when the record has one */
+  description: string | null;
+};
+
+/** One MODS record (the text between <mods ...> and </mods>). */
+export function parseMods(mods: string): LocRecord | null {
   const first = (re: RegExp, s = mods) => s.match(re)?.[1];
 
   // Main title is the first <titleInfo> without a type attribute.
@@ -64,35 +86,87 @@ export async function fromLoc(isbn13: string): Promise<ExternalEdition | null> {
   if (!title) return null;
 
   const authors: string[] = [];
+  const author_dates: (string | null)[] = [];
   for (const m of mods.matchAll(/<name[^>]*type="personal"[^>]*>([\s\S]*?)<\/name>/g)) {
     const block = m[1]!;
     const role = block.match(/<roleTerm[^>]*>([^<]*)/)?.[1] ?? "author";
     if (!/author|creator|^$/i.test(role) && authors.length) continue;
     const part = block.match(/<namePart>([^<]*)/)?.[1];
-    if (part) authors.push(invertName(part));
+    if (!part) continue;
+    const name = invertName(part);
+    if (authors.includes(name)) continue;
+    authors.push(name);
+    author_dates.push(clean(block.match(/<namePart type="date">([^<]*)/)?.[1]));
   }
   const origin = mods.match(/<originInfo(?![^>]*eventType="(?:copyright|manufacture)")[^>]*>([\s\S]*?)<\/originInfo>/g) ?? [];
   const publishers = [
     ...new Set(
       origin
         .flatMap((o) => [...o.matchAll(/<publisher>([^<]*)/g), ...o.matchAll(/<agent>\s*<namePart>([^<]*)/g)].map((x) => clean(x[1])))
-        .filter((p): p is string => Boolean(p)),
+        .filter((p): p is string => Boolean(p))
+        // "Hershey, PA : IGI Global, 2026" (a whole imprint statement) -> "IGI Global"
+        .map((p) => clean(p.match(/^[^:]+:\s*(.+?),\s*\[?c?\d{4}\]?\.?$/)?.[1]) ?? p)
     ),
   ];
   const date = clean(origin.map((o) => o.match(/<dateIssued>([^<]*)/)?.[1]).find(Boolean));
   const pages = Number(first(/<extent>[^<]*?(\d+)\s*(?:pages|p\.)/)) || null;
   const languages = [...new Set([...mods.matchAll(/<languageTerm[^>]*type="code"[^>]*>([a-z]{3})</g)].map((m) => m[1]!))];
+  const isbns = [
+    ...new Set(
+      [...mods.matchAll(/<identifier type="isbn"(?![^>]*invalid)[^>]*>([^<]*)/g)]
+        .map((m) => toIsbn13(m[1]!))
+        .filter((x): x is string => Boolean(x)),
+    ),
+  ];
+  const subjects: string[] = [];
+  for (const m of mods.matchAll(/<subject[^>]*authority="lcsh"[^>]*>([\s\S]*?)<\/subject>/g)) {
+    const parts = [...m[1]!.matchAll(/<(topic|geographic|temporal|namePart)(?: type="termsOfAddress")?>([^<]*)</g)].map((x) => clean(x[2]));
+    const genre = [...m[1]!.matchAll(/<genre>([^<]*)</g)].map((x) => clean(x[1]));
+    const head = parts.filter(Boolean).join(" -- ");
+    if (head) subjects.push([head, ...genre.filter(Boolean)].join(" -- "));
+  }
+  for (const m of mods.matchAll(/<genre[^>]*authority="lcgft"[^>]*>([^<]*)</g)) {
+    const g = clean(m[1]);
+    if (g) subjects.push(g);
+  }
+  const summary = clean(first(/<abstract[^>]*>([\s\S]*?)<\/abstract>/));
   return {
     title,
     subtitle: clean(first(/<subTitle>([^<]*)/, ti)),
-    authors: [...new Set(authors)],
+    authors,
+    author_dates,
+    subjects: [...new Set(subjects)],
+    // '"A collectible edition of ..."-- Provided by publisher' -> 'A collectible edition of ...'
+    description: summary?.replace(/^"([\s\S]*)"\s*--\s*Provided by publisher\.?$/i, "$1").replace(/\s*--\s*Provided by publisher\.?$/i, "") || null,
     publishers,
     publish_date: date,
     publish_year: yearOf(date) ?? yearOf(first(/<dateIssued encoding="marc">([^<]*)/) ?? null),
     pages,
     format: null,
     languages,
+    lccn: clean(first(/<identifier type="lccn">([^<]*)/)),
+    isbns,
   };
+}
+
+/** "9780441172719 (paperback)" or "0-441-17271-7" -> ISBN-13 with a valid check digit, else null. */
+function toIsbn13(raw: string): string | null {
+  const s = (raw.match(/[0-9][0-9Xx -]{8,}[0-9Xx]/)?.[0] ?? "").replace(/[^0-9Xx]/g, "").toUpperCase();
+  const check13 = (d: string) => {
+    let t = 0;
+    for (let i = 0; i < 12; i++) t += Number(d[i]) * (i % 2 ? 3 : 1);
+    return (10 - (t % 10)) % 10;
+  };
+  if (/^97[89]\d{10}$/.test(s)) return check13(s) === Number(s[12]) ? s : null;
+  if (/^\d{9}[\dX]$/.test(s)) {
+    let t = 0;
+    for (let i = 0; i < 9; i++) t += Number(s[i]) * (10 - i);
+    t += s[9] === "X" ? 10 : Number(s[9]);
+    if (t % 11) return null;
+    const core = "978" + s.slice(0, 9);
+    return core + check13(core);
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------- PRH
