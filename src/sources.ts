@@ -40,8 +40,9 @@ const clean = (s: string | undefined | null) =>
 const yearOf = (s: string | null) => Number(s?.match(/\b(1[5-9]\d\d|20\d\d)\b/)?.[1]) || null;
 
 /** "Buntin, Julie," → "Julie Buntin" */
-function invertName(n: string) {
-  const s = clean(n)!;
+function invertName(n: string): string | null {
+  const s = clean(n);
+  if (!s) return null; // namePart that is only punctuation
   const m = s.match(/^([^,]+),\s*([^,]+)$/);
   return m ? `${m[2]} ${m[1]}` : s;
 }
@@ -94,7 +95,7 @@ export function parseMods(mods: string): LocRecord | null {
     const part = block.match(/<namePart>([^<]*)/)?.[1];
     if (!part) continue;
     const name = invertName(part);
-    if (authors.includes(name)) continue;
+    if (!name || authors.includes(name)) continue;
     authors.push(name);
     author_dates.push(clean(block.match(/<namePart type="date">([^<]*)/)?.[1]));
   }
