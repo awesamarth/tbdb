@@ -40,10 +40,17 @@ insert into isbns (isbn13, edition_id)
 select isbn13, edition_id from loc_d_isbns
 on conflict (isbn13) do nothing;
 
-update works w set edition_count = (select count(*) from editions e where e.work_id = w.id)
-where w.id in (select work_id from touched_works);
-update authors a set work_count = (select count(*) from work_authors wa where wa.author_id = a.id)
-where a.id in (select author_id from touched_authors);
+-- one grouped pass each (no per-row count: the build database has no index on editions.work_id)
+update works w set edition_count = coalesce(c.n, 0)
+from touched_works t
+left join (select work_id, count(*) as n from editions where work_id in (select work_id from touched_works) group by 1) c
+  on c.work_id = t.work_id
+where w.id = t.work_id;
+update authors a set work_count = coalesce(c.n, 0)
+from touched_authors t
+left join (select author_id, count(*) as n from work_authors where author_id in (select author_id from touched_authors) group by 1) c
+  on c.author_id = t.author_id
+where a.id = t.author_id;
 insert into subjects (name, work_count)
 select s, count(*) from loc_d_works, unnest(subjects) s group by s
 on conflict (name) do nothing;
@@ -54,5 +61,9 @@ select (select count(*) from loc_d_editions) as editions_added,
        (select count(*) from loc_d_authors) as new_authors,
        (select count(*) from loc_d_isbns) as isbns_added;
 commit;
+-- the build database skips this (the server rebuilds search_hot when the catalog ships)
+\if :{?no_search_hot}
+\else
 \ir search-hot.sql
+\endif
 analyze works; analyze editions; analyze authors; analyze isbns; analyze work_authors;
