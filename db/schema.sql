@@ -76,12 +76,6 @@ create table if not exists works (
 alter table works add column if not exists low_content boolean not null default false;
 
 create index if not exists works_search_idx on works using gin (search_vector);
--- "Hot" works (read on Open Library or in 3+ editions, not low-content) are searched first;
--- the predicate must match HOT in src/catalog.ts.
-create index if not exists works_hot_search_idx on works using gin (search_vector)
-  where (popularity > 0 or edition_count >= 3) and not low_content;
-create index if not exists works_hot_title_trgm on works using gin (title gin_trgm_ops)
-  where (popularity > 0 or edition_count >= 3) and not low_content;
 create index if not exists works_popularity_idx on works (popularity desc);
 create index if not exists works_subjects_idx on works using gin (subjects);
 

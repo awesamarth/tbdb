@@ -10,7 +10,7 @@ import { type ExternalEdition, lookupExternal } from "./sources";
 // ---------------------------------------------------------------------------
 export type Cover = { small: string; medium: string; large: string } | null;
 
-export type AuthorRef = { id: number; openlibrary_id: string; name: string };
+export type AuthorRef = { id: number; openlibrary_id: string | null; name: string };
 
 export type WorkSummary = {
   id: number;
@@ -59,7 +59,7 @@ export type Edition = {
 
 export type Author = {
   id: number;
-  openlibrary_id: string;
+  openlibrary_id: string | null;
   name: string;
   personal_name: string | null;
   alternate_names: string[];
@@ -94,11 +94,11 @@ export const clamp = (n: unknown, min: number, max: number, fallback: number) =>
   return Number.isFinite(v) ? Math.min(max, Math.max(min, Math.trunc(v))) : fallback;
 };
 
-/** Accepts a TBDB numeric id, an Open Library key (OL45883W, /works/OL45883W) or a TBDB key (TB123W). */
+/** Accepts a TBDB numeric id, an Open Library key (OL45883W, /works/OL45883W), or a TBDB (TB123W) or Library of Congress (LC2025012345W) key. */
 function parseId(raw: string, suffix: "W" | "M" | "A"): { id?: number; ol_key?: string } | null {
   const s = raw.trim();
   if (/^\d{1,12}$/.test(s)) return { id: Number(s) };
-  const m = new RegExp(`((?:OL|TB)\\d+${suffix})$`, "i").exec(s);
+  const m = new RegExp(`((?:OL|TB|LC)\\d+${suffix})$`, "i").exec(s);
   return m ? { ol_key: m[1]!.toUpperCase() } : null;
 }
 
@@ -130,7 +130,7 @@ const WORK_SUMMARY_COLUMNS = sql`
   w.id, w.ol_key, w.title, w.subtitle, w.first_publish_year, w.cover_id,
   w.ratings_avg, w.ratings_count, w.edition_count, w.popularity, w.series, w.subjects[1:10] as subjects,
   coalesce((
-    select json_agg(json_build_object('id', a.id, 'openlibrary_id', a.ol_key, 'name', a.name) order by wa.position)
+    select json_agg(json_build_object('id', a.id, 'openlibrary_id', case when a.ol_key like 'OL%' then a.ol_key end, 'name', a.name) order by wa.position)
     from work_authors wa join authors a on a.id = wa.author_id
     where wa.work_id = w.id
   ), '[]'::json) as authors`;
@@ -158,7 +158,7 @@ function toWorkSummary(r: any): WorkSummary {
 function toEdition(r: any): Edition {
   return {
     id: Number(r.id),
-    openlibrary_id: r.ol_key,
+    openlibrary_id: String(r.ol_key).startsWith("OL") ? r.ol_key : null,
     work_id: r.work_id == null ? null : Number(r.work_id),
     title: r.title,
     subtitle: r.subtitle,
@@ -178,7 +178,7 @@ function toEdition(r: any): Edition {
 function toAuthor(r: any): Author {
   return {
     id: Number(r.id),
-    openlibrary_id: r.ol_key,
+    openlibrary_id: String(r.ol_key).startsWith("OL") ? r.ol_key : null,
     name: r.name,
     personal_name: r.personal_name,
     alternate_names: r.alternate_names,
@@ -211,33 +211,46 @@ const LOW_VALUE_TITLE =
   "^(an? )?(summary|summary guide|study guide|workbook|analysis|sparknotes|cliffsnotes|quicklet|book summary)\\M";
 
 /**
- * Works searched first: read on Open Library or published in 3+ editions, minus blank notebooks
- * and puzzle books. Matches the partial indexes works_hot_search_idx / works_hot_title_trgm.
+ * Every work is searched. Well-known works (read on Open Library or published in 3+ editions, minus
+ * blank notebooks and puzzle books) are ranked from search_hot: a compact copy of what ranking
+ * needs, small enough to stay cached; up to COLD_CANDIDATES other matches come from works.
+ * Only the final page is read in full.
  */
-const HOT = sql`(w.popularity > 0 or w.edition_count >= 3) and not w.low_content`;
-/** Candidates ranked per query: the most-read hot matches, plus any other matches. */
 const HOT_CANDIDATES = 2000;
+const FUZZY_CANDIDATES = 50;
+/**
+ * Typos are matched among the most-read works only (popularity >= 5, about 0.9M; partial index
+ * search_hot_typo_trgm), and only for queries with a word of 4+ letters: trigrams of short or
+ * common words match millions of titles, and exact words still find every book.
+ */
+const TYPO_MIN_POPULARITY = 5;
 const COLD_CANDIDATES = 500;
 /** `total` and paging stop here for text queries; browsing stops at BROWSE_MAX. */
-export const SEARCH_MAX = HOT_CANDIDATES + COLD_CANDIDATES;
+export const SEARCH_MAX = HOT_CANDIDATES + FUZZY_CANDIDATES + COLD_CANDIDATES;
 const BROWSE_MAX = 10_000;
 
 /** Subjects are stored canonically cased ("Science fiction"); match any casing. */
-async function canonicalSubject(name: string): Promise<string | null> {
-  const [r] = await sql`select name from subjects where lower(name) = lower(${name}) order by work_count desc limit 1`;
-  return r ? (r.name as string) : null;
+async function canonicalSubject(name: string): Promise<{ name: string; works: number } | null> {
+  const [r] = await sql`select name, work_count from subjects where lower(name) = lower(${name}) order by work_count desc limit 1`;
+  return r ? { name: r.name as string, works: Number(r.work_count) } : null;
+}
+
+/** Fetch full summaries for ranked ids, keeping their order. */
+async function summariesInOrder(ids: number[]): Promise<WorkSummary[]> {
+  const rows = await worksByIds(ids);
+  return ids.map((id) => rows.get(id)).filter(Boolean).map(toWorkSummary);
 }
 
 /**
  * Ranked book search. Blends:
  *  - full-text match over title, subtitle and author names (the last word as a prefix)
- *  - trigram word similarity on the title or author names
+ *  - trigram similarity on titles, so typos still find the book ("harry poter")
+ *  - word similarity of the query to the title or author names
  *  - a penalty for summaries / study guides ("Summary of Verity by Colleen Hoover")
  *    and for low-content products (blank notebooks, puzzle books)
  *  - an exact-title bonus
  *  - log-scaled popularity, so "Dune" finds Herbert before a 1970s pamphlet
- * Too few hits (a typo: "harry poter") falls back to trigram similarity on the titles of
- * well-known works. With no query it becomes a "browse" endpoint ordered by popularity.
+ * With no query it becomes a "browse" endpoint ordered by popularity.
  * `total` counts ranked candidates, so it stops at SEARCH_MAX (BROWSE_MAX when browsing).
  */
 export async function searchWorks(p: SearchParams): Promise<Page<WorkSummary>> {
@@ -252,74 +265,87 @@ export async function searchWorks(p: SearchParams): Promise<Page<WorkSummary>> {
   if (subjectRaw && !subject) return { results: [], total: 0, limit, offset: clamp(p.offset, 0, BROWSE_MAX, 0) };
 
   // Conditional fragments (not "$1 is null or ..."), so generic plans still use the indexes.
-  const filters = sql`
-    ${subject ? sql`and w.subjects @> ${[subject]}::text[]` : sql``}
-    ${author ? sql`and w.id in (select wa.work_id from work_authors wa join authors a on a.id = wa.author_id
-                                where a.name ilike ${"%" + author + "%"})` : sql``}
-    ${yearFrom != null ? sql`and w.first_publish_year >= ${yearFrom}` : sql``}
-    ${yearTo != null ? sql`and w.first_publish_year <= ${yearTo}` : sql``}`;
+  // `h` is search_hot, `w` is works; both have id, subjects and a year column.
+  const filters = (t: "h" | "w") => {
+    const year = t === "h" ? sql`h.year` : sql`w.first_publish_year`;
+    const id = t === "h" ? sql`h.id` : sql`w.id`;
+    const subjects = t === "h" ? sql`h.subjects` : sql`w.subjects`;
+    return sql`
+      ${subject ? sql`and ${subjects} @> ${sql.array([subject.name], "text")}` : sql``}
+      ${author ? sql`and ${id} in (select wa.work_id from work_authors wa join authors a on a.id = wa.author_id
+                                   where a.name ilike ${"%" + author + "%"})` : sql``}
+      ${yearFrom != null ? sql`and ${year} >= ${yearFrom}` : sql``}
+      ${yearTo != null ? sql`and ${year} <= ${yearTo}` : sql``}`;
+  };
+  const HOT = sql`(w.popularity > 0 or w.edition_count >= 3) and not w.low_content`;
 
   if (!q) {
     const offset = clamp(p.offset, 0, BROWSE_MAX - limit, 0);
-    const rows = await sql`
-      select ${WORK_SUMMARY_COLUMNS}
-      from works w
-      where not w.low_content ${filters}
-      order by w.popularity desc, w.id
-      limit ${limit} offset ${offset}`;
-    const [c] = await sql`select count(*)::int as n from (select 1 from works w where not w.low_content ${filters} limit ${BROWSE_MAX}) x`;
-    return { results: rows.map(toWorkSummary), total: c?.n ?? 0, limit, offset };
+    const hot = await sql`
+      select h.id from search_hot h where true ${filters("h")}
+      order by h.popularity desc, h.id limit ${limit} offset ${offset}`;
+    const [hc] = await sql`select count(*)::int as n from (select 1 from search_hot h where true ${filters("h")} limit ${BROWSE_MAX}) x`;
+    let ids = hot.map((r: any) => Number(r.id));
+    let total = hc?.n ?? 0;
+    // Past the well-known works (rare subjects, obscure authors): the rest, by popularity
+    if (ids.length < limit && (subject || author || yearFrom != null || yearTo != null)) {
+      const cold = await sql`
+        select w.id from works w where not (${HOT}) and not w.low_content ${filters("w")}
+        order by w.popularity desc, w.id limit ${limit - ids.length} offset ${Math.max(0, offset - total)}`;
+      const [cc] = await sql`select count(*)::int as n from (select 1 from works w where not (${HOT}) and not w.low_content ${filters("w")} limit ${BROWSE_MAX}) x`;
+      ids = [...ids, ...cold.map((r: any) => Number(r.id))];
+      total = Math.min(BROWSE_MAX, total + (cc?.n ?? 0));
+    }
+    return { results: await summariesInOrder(ids), total, limit, offset };
   }
 
   const offset = clamp(p.offset, 0, SEARCH_MAX - limit, 0);
-  const tsq = prefixTsQuery(q);
-  const rows = tsq
-    ? await sql`
-      with hot as (
-        select w.id from works w
-        where ${HOT} and w.search_vector @@ to_tsquery('simple', ${tsq}) ${filters}
-        order by w.popularity desc
-        limit ${HOT_CANDIDATES}
-      ),
-      cold as (
-        select w.id from works w
-        where not (${HOT}) and w.search_vector @@ to_tsquery('simple', ${tsq}) ${filters}
-        limit ${COLD_CANDIDATES}
-      ),
-      scored as (
-        select w.id,
-               1.0 + ts_rank_cd(w.search_vector, to_tsquery('simple', ${tsq}), 32)
-               + greatest(word_similarity(${q}, w.title),
-                          word_similarity(${q}, immutable_array_to_string(w.author_names, ' '))) * 1.5
-               + (case when lower(w.title) = lower(${q}) then 1.0 else 0 end)
-               - (case when w.title ~* ${LOW_VALUE_TITLE} then 1.5 else 0 end)
-               - (case when w.low_content then 2.0 else 0 end)
-               + ln(1 + w.popularity) / 5 as score
-        from (select id from hot union select id from cold) c
-        join works w on w.id = c.id
-      )
-      select ${WORK_SUMMARY_COLUMNS}, s.score, count(*) over () as total
-      from scored s join works w on w.id = s.id
-      order by s.score desc, w.popularity desc, w.id
-      limit ${limit} offset ${offset}`
-    : [];
-  let total = rows[0] ? Number(rows[0].total) : 0;
-  const results: WorkSummary[] = (rows as any[]).map(toWorkSummary);
-
-  // Typo tolerance: few or no full-text hits -> closest titles among well-known works.
-  if (offset === 0 && results.length < limit) {
-    const seen = results.map((r) => r.id);
-    const fuzzy = await sql`
-      select ${WORK_SUMMARY_COLUMNS}
+  const tsq = prefixTsQuery(q) ?? "";
+  const typo = /[\p{L}\p{N}]{4,}/u.test(q);
+  const rows = await sql`
+    with hot as (
+      select h.id, h.popularity, h.title, h.authors, h.search_vector
+      from search_hot h
+      where h.search_vector @@ to_tsquery('simple', ${tsq}) ${filters("h")}
+      order by h.popularity desc
+      limit ${HOT_CANDIDATES}
+    ),
+    fuzzy as (
+      select h.id, h.popularity, h.title, h.authors, h.search_vector
+      from search_hot h
+      where ${typo ? sql`h.popularity >= ${TYPO_MIN_POPULARITY} and ${q} <% h.title` : sql`false`} ${filters("h")}
+      order by word_similarity(${q}, h.title) desc, h.popularity desc
+      limit ${FUZZY_CANDIDATES}
+    ),
+    cold as (
+      select w.id, w.popularity, w.title, immutable_array_to_string(w.author_names, ' ') as authors, w.search_vector
       from works w
-      where ${HOT} and ${q} <% w.title ${filters}
-        ${seen.length ? sql`and w.id <> all(${seen}::bigint[])` : sql``}
-      order by word_similarity(${q}, w.title) desc, w.popularity desc, w.id
-      limit ${limit - results.length}`;
-    results.push(...fuzzy.map(toWorkSummary));
-    total += fuzzy.length;
-  }
-  return { results, total, limit, offset };
+      where w.search_vector @@ to_tsquery('simple', ${tsq}) and not (${HOT}) ${filters("w")}
+      limit ${COLD_CANDIDATES}
+    ),
+    cand as (
+      select distinct on (id) * from (select * from hot union all select * from fuzzy union all select * from cold) u
+    ),
+    scored as (
+      select c.id, c.popularity,
+             (case when c.search_vector @@ to_tsquery('simple', ${tsq})
+                   then 1.0 + ts_rank_cd(c.search_vector, to_tsquery('simple', ${tsq}), 32) else 0 end)
+             + greatest(word_similarity(${q}, c.title), word_similarity(${q}, c.authors)) * 1.5
+             + (case when lower(c.title) = lower(${q}) then 1.0 else 0 end)
+             - (case when c.title ~* ${LOW_VALUE_TITLE} then 1.5 else 0 end)
+             + ln(1 + c.popularity) / 5 as score
+      from cand c
+    )
+    select id, count(*) over () as total
+    from scored
+    order by score desc, popularity desc, id
+    limit ${limit} offset ${offset}`;
+  return {
+    results: await summariesInOrder(rows.map((r: any) => Number(r.id))),
+    total: rows[0] ? Number(rows[0].total) : 0,
+    limit,
+    offset,
+  };
 }
 
 /** Merged duplicates keep resolving: OL1234W (merged) -> its canonical work. */
@@ -457,7 +483,7 @@ export async function similarWorks(idOrKey: string, limit = 10): Promise<WorkSum
         const r = rows.get(h.id);
         if (!r) continue;
         const w = toWorkSummary(r);
-        const author = w.authors[0]?.openlibrary_id ?? `none-${w.id}`;
+        const author = String(w.authors[0]?.id ?? `none-${w.id}`);
         const seen = perAuthor.get(author) ?? 0;
         if (seen >= 3) continue;
         perAuthor.set(author, seen + 1);
@@ -474,7 +500,7 @@ export async function similarWorks(idOrKey: string, limit = 10): Promise<WorkSum
 
 /**
  * Works sharing specific subjects (IDF-weighted: a shared "Wizards" beats a shared "Fiction").
- * Uses the work's 8 rarest subjects and the 5,000 most-read works that share any of them.
+ * Uses the work's 8 rarest subjects and the 1,000 best-known works that share any of them.
  */
 async function similarWorksBySubject(workId: number, n: number): Promise<WorkSummary[]> {
   const rows = await sql`
@@ -490,27 +516,19 @@ async function similarWorksBySubject(workId: number, n: number): Promise<WorkSum
       limit 8
     ),
     cand as (
-      select w.id from works w
-      where w.subjects && (select coalesce(array_agg(name), '{}') from base_subjects)
-        and w.id <> ${workId} and not w.low_content
-      order by w.popularity desc
-      limit 5000
-    ),
-    scored as (
-      select w.id,
-             sum(bs.idf) as subject_score,
-             bool_or(w.author_names && (select author_names from base)) as same_author
-      from cand
-      join works w on w.id = cand.id
-      join lateral unnest(w.subjects) ws(name) on true
-      join base_subjects bs on bs.name = ws.name
-      group by w.id
+      select h.id, h.subjects, h.authors, h.popularity from search_hot h
+      where h.subjects && (select coalesce(array_agg(name), '{}') from base_subjects) and h.id <> ${workId}
+      order by h.popularity desc
+      limit 1000
     )
-    select ${WORK_SUMMARY_COLUMNS}
-    from scored sc join works w on w.id = sc.id
-    order by sc.subject_score + (case when sc.same_author then 3 else 0 end) + ln(1 + w.popularity) / 4 desc
+    select c.id
+    from cand c
+    cross join lateral (select coalesce(sum(bs.idf), 0) as subject_score from base_subjects bs where bs.name = any(c.subjects)) sc
+    order by sc.subject_score
+             + (case when exists (select 1 from base, unnest(base.author_names) a where position(a in c.authors) > 0) then 3 else 0 end)
+             + ln(1 + c.popularity) / 4 desc
     limit ${n}`;
-  return rows.map(toWorkSummary);
+  return summariesInOrder(rows.map((r: any) => Number(r.id)));
 }
 
 // ---------------------------------------------------------------------------
@@ -563,7 +581,9 @@ export async function lookupIsbn(raw: string, opts: { external?: boolean } = {})
   if (r) {
     const edition = toEdition(r);
     const work = edition.work_id ? await getWork(String(edition.work_id)) : null;
-    return { isbn13, source: "tbdb", edition, work, authors: work?.authors.map((a) => a.name) ?? [] };
+    // Editions from the Library of Congress harvest have ids from 20e9 (LC<lccn>M)
+    const source: IsbnSource = edition.id != null && edition.id >= 20_000_000_000 ? "loc" : "tbdb";
+    return { isbn13, source, edition, work, authors: work?.authors.map((a) => a.name) ?? [] };
   }
 
   // 2. Other catalogs, cached

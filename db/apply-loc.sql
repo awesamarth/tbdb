@@ -54,4 +54,5 @@ select (select count(*) from loc_d_editions) as editions_added,
        (select count(*) from loc_d_authors) as new_authors,
        (select count(*) from loc_d_isbns) as isbns_added;
 commit;
+\ir search-hot.sql
 analyze works; analyze editions; analyze authors; analyze isbns; analyze work_authors;
