@@ -9,7 +9,10 @@ set work_mem = '512MB';
 begin;
 drop table if exists search_hot_new;
 create table search_hot_new as
-select w.id, w.popularity, w.title, immutable_array_to_string(w.author_names, ' ') as authors,
+-- titles / authors: everything ranking compares the query with (alternative titles, author aliases)
+select w.id, w.popularity, w.title,
+       concat_ws(' | ', w.title, nullif(immutable_array_to_string(w.alt_titles, ' | '), '')) as titles,
+       concat_ws(' | ', nullif(immutable_array_to_string(w.author_names, ' '), ''), nullif(immutable_array_to_string(w.author_aliases, ' | '), '')) as authors,
        w.search_vector, w.subjects, w.first_publish_year as year
 from works w
 where (w.popularity > 0 or w.edition_count >= 3) and not w.low_content
@@ -18,7 +21,7 @@ alter table search_hot_new add primary key (id);
 create index on search_hot_new using gin (search_vector);
 create index on search_hot_new using gin (subjects);
 create index on search_hot_new (popularity desc, id);
-create index on search_hot_new using gin (title gin_trgm_ops) where popularity >= 5;   -- typo matching (TYPO_MIN_POPULARITY)
+create index on search_hot_new using gin (titles gin_trgm_ops) where popularity >= 5;   -- typo matching (TYPO_MIN_POPULARITY)
 drop table if exists search_hot;
 alter table search_hot_new rename to search_hot;
 do $$ begin

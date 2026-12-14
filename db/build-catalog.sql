@@ -411,7 +411,7 @@ drop table e_orph, e_syn, orphan_key;
 -- ===========================================================================
 -- 4. Per-work aggregates
 -- ===========================================================================
-drop table if exists e_stats, w_agg, subj_raw, subj_class, ws, subject_canon, ws_subjects, ws_other, w_lists, w_auth cascade;
+drop table if exists e_stats, w_agg, subj_raw, subj_class, ws, subject_canon, ws_subjects, ws_other, w_lists, w_auth, w_alt cascade;
 
 create unlogged table e_stats as
 with y as (
@@ -523,6 +523,31 @@ group by c.canon;
 create index on w_lists (id);
 analyze ws_subjects; analyze ws_other; analyze w_lists;
 
+-- Other titles a work is published under: its editions' titles (and merged works' titles)
+-- that differ from the work's own, most common first ("Kafka on the Shore" for 海辺のカフカ).
+create unlogged table w_alt as
+with t as (
+  select ew.work_id, e.title, count(*) as n
+  from e_raw e join e_work ew on ew.id = e.id
+  where ew.work_id is not null and e.title is not null
+  group by 1, 2
+  union all
+  select c.canon, w.title, 1 from w_canon c join w_raw w on w.id = c.id
+  where c.id <> c.canon and w.title is not null
+),
+g as (
+  select t.work_id, norm_title(t.title) as nt, sum(t.n) as n, (array_agg(t.title order by t.n desc, t.title))[1] as title
+  from t group by 1, 2
+),
+r as (
+  select g.work_id, g.title, g.n, row_number() over (partition by g.work_id order by g.n desc, g.title) as rn
+  from g join w_raw w on w.id = g.work_id
+  where length(g.nt) >= 2 and g.nt <> norm_title(w.title)
+)
+select work_id, array_agg(title order by rn) as alt_titles from r where rn <= 8 group by 1;
+create index on w_alt (work_id);
+analyze w_alt;
+
 -- Author names per canonical work (merged members' authors, first-seen order)
 create unlogged table w_auth as
 select c.canon as work_id, wa.author_id, min(wa.position + case when c.id = c.canon then 0 else 100 end) as position, min(wa.role) as role
@@ -547,6 +572,17 @@ do $$ declare r record; begin
     execute format('alter table %s drop constraint %I', r.t, r.conname);
   end loop;
 end $$;
+-- The build database may predate alt_titles / author_aliases: recreate search_vector to match schema.sql
+alter table works add column if not exists alt_titles text[] not null default '{}';
+alter table works add column if not exists author_aliases text[] not null default '{}';
+alter table works drop column if exists search_vector;
+alter table works add column search_vector tsvector generated always as (
+    setweight(to_tsvector('simple', coalesce(title, '')), 'A') ||
+    setweight(to_tsvector('simple', coalesce(subtitle, '')), 'B') ||
+    setweight(to_tsvector('simple', coalesce(immutable_array_to_string(author_names, ' '), '')), 'B') ||
+    setweight(to_tsvector('simple', coalesce(immutable_array_to_string(alt_titles, ' '), '')), 'B') ||
+    setweight(to_tsvector('simple', coalesce(immutable_array_to_string(author_aliases, ' '), '')), 'C')
+  ) stored;
 alter table authors set unlogged;
 alter table works set unlogged;
 alter table work_authors set unlogged;
@@ -572,7 +608,7 @@ where not exists (select 1 from am where am.dup = a.id);
 insert into works (id, ol_key, title, subtitle, description, first_publish_year, cover_id,
                    subjects, subject_people, subject_places, subject_times, series, awards, author_names,
                    edition_count, want_to_read_count, reading_count, read_count, ratings_count, ratings_avg, popularity,
-                   low_content)
+                   low_content, alt_titles, author_aliases)
 select w.id,
        case when w.id >= 1000000000 then 'TB' || (w.id - 1000000000) || 'W' else 'OL' || w.id || 'W' end,
        w.title, w.subtitle,
@@ -590,15 +626,21 @@ select w.id,
        coalesce(s.n, 0), g.want, g.reading, g.read, g.rc,
        case when g.rc > 0 then (g.rsum / g.rc)::real end,
        g.score,
-       is_low_content(w.title, w.subtitle)
+       is_low_content(w.title, w.subtitle),
+       coalesce(alt.alt_titles, '{}'),
+       coalesce((select dedupe_ci(array_agg(n order by wa.position, o), 10)
+                 from w_auth wa join authors ar on ar.id = wa.author_id
+                 cross join lateral unnest(ar.alternate_names || array[ar.personal_name]) with ordinality u(n, o)
+                 where wa.work_id = w.id and wa.position < 3 and n is not null), '{}')
 from w_raw w
 join w_agg g on g.id = w.id
 left join e_stats s on s.work_id = w.id
 left join ws_subjects sj on sj.work_id = w.id
 left join ws_other o on o.work_id = w.id
 left join w_lists l on l.id = w.id
+left join w_alt alt on alt.work_id = w.id
 where w.title is not null;
-drop table w_agg, e_stats, ws_subjects, ws_other, w_lists;
+drop table w_agg, e_stats, ws_subjects, ws_other, w_lists, w_alt;
 
 insert into work_authors (work_id, author_id, position, role)
 select wa.work_id, wa.author_id,

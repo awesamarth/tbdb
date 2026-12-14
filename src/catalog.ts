@@ -30,6 +30,8 @@ export type WorkSummary = {
 
 export type Work = WorkSummary & {
   description: string | null;
+  /** other titles its editions are published under, most common first */
+  alt_titles: string[];
   awards: string[];
   subjects: string[];
   subject_people: string[];
@@ -304,21 +306,24 @@ export async function searchWorks(p: SearchParams): Promise<Page<WorkSummary>> {
   const typo = /[\p{L}\p{N}]{4,}/u.test(q);
   const rows = await sql`
     with hot as (
-      select h.id, h.popularity, h.title, h.authors, h.search_vector
+      select h.id, h.popularity, h.title, h.titles, h.authors, h.search_vector
       from search_hot h
       where h.search_vector @@ to_tsquery('simple', ${tsq}) ${filters("h")}
       order by h.popularity desc
       limit ${HOT_CANDIDATES}
     ),
     fuzzy as (
-      select h.id, h.popularity, h.title, h.authors, h.search_vector
+      select h.id, h.popularity, h.title, h.titles, h.authors, h.search_vector
       from search_hot h
-      where ${typo ? sql`h.popularity >= ${TYPO_MIN_POPULARITY} and ${q} <% h.title` : sql`false`} ${filters("h")}
-      order by word_similarity(${q}, h.title) desc, h.popularity desc
+      where ${typo ? sql`h.popularity >= ${TYPO_MIN_POPULARITY} and ${q} <% h.titles` : sql`false`} ${filters("h")}
+      order by word_similarity(${q}, h.titles) desc, h.popularity desc
       limit ${FUZZY_CANDIDATES}
     ),
     cold as (
-      select w.id, w.popularity, w.title, immutable_array_to_string(w.author_names, ' ') as authors, w.search_vector
+      select w.id, w.popularity, w.title,
+             concat_ws(' | ', w.title, nullif(immutable_array_to_string(w.alt_titles, ' | '), '')) as titles,
+             concat_ws(' | ', nullif(immutable_array_to_string(w.author_names, ' '), ''), nullif(immutable_array_to_string(w.author_aliases, ' | '), '')) as authors,
+             w.search_vector
       from works w
       where w.search_vector @@ to_tsquery('simple', ${tsq}) and not (${HOT}) ${filters("w")}
       limit ${COLD_CANDIDATES}
@@ -330,8 +335,9 @@ export async function searchWorks(p: SearchParams): Promise<Page<WorkSummary>> {
       select c.id, c.popularity,
              (case when c.search_vector @@ to_tsquery('simple', ${tsq})
                    then 1.0 + ts_rank_cd(c.search_vector, to_tsquery('simple', ${tsq}), 32) else 0 end)
-             + greatest(word_similarity(${q}, c.title), word_similarity(${q}, c.authors)) * 1.5
-             + (case when lower(c.title) = lower(${q}) then 1.0 else 0 end)
+             + greatest(word_similarity(${q}, c.titles), word_similarity(${q}, c.authors)) * 1.5
+             + (case when lower(c.title) = lower(${q}) or position(' | ' || lower(${q}) || ' | ' in ' | ' || lower(c.titles) || ' | ') > 0
+                     then 1.0 else 0 end)
              - (case when c.title ~* ${LOW_VALUE_TITLE} then 1.5 else 0 end)
              + ln(1 + c.popularity) / 5 as score
       from cand c
@@ -359,7 +365,7 @@ export async function getWork(idOrKey: string): Promise<Work | null> {
   let ref = parseId(idOrKey, "W");
   if (!ref) return null;
   const query = (ref: { id?: number; ol_key?: string }) => sql`
-    select ${WORK_SUMMARY_COLUMNS}, w.subjects as all_subjects, w.description, w.awards,
+    select ${WORK_SUMMARY_COLUMNS}, w.subjects as all_subjects, w.description, w.awards, w.alt_titles,
            w.subject_people, w.subject_places, w.subject_times,
            w.want_to_read_count, w.reading_count, w.read_count
     from works w
@@ -374,6 +380,7 @@ export async function getWork(idOrKey: string): Promise<Work | null> {
     ...toWorkSummary(r),
     subjects: r.all_subjects,
     description: r.description,
+    alt_titles: r.alt_titles ?? [],
     awards: r.awards ?? [],
     subject_people: r.subject_people,
     subject_places: r.subject_places,

@@ -55,6 +55,8 @@ create table if not exists works (
   series              text[] not null default '{}', -- e.g. {"Hardy Boys"}
   awards              text[] not null default '{}', -- e.g. {"Hugo Award (Novel)"}
   author_names        text[] not null default '{}', -- denormalised for search + list responses
+  alt_titles          text[] not null default '{}', -- other titles of its editions ("Kafka on the Shore" for 海辺のカフカ)
+  author_aliases      text[] not null default '{}', -- other names of its authors ("Haruki Murakami"); search only
   edition_count       integer not null default 0,
   -- popularity signals (Open Library reading log + ratings)
   want_to_read_count  integer not null default 0,
@@ -67,7 +69,9 @@ create table if not exists works (
   search_vector       tsvector generated always as (
     setweight(to_tsvector('simple', coalesce(title, '')), 'A') ||
     setweight(to_tsvector('simple', coalesce(subtitle, '')), 'B') ||
-    setweight(to_tsvector('simple', coalesce(immutable_array_to_string(author_names, ' '), '')), 'B')
+    setweight(to_tsvector('simple', coalesce(immutable_array_to_string(author_names, ' '), '')), 'B') ||
+    setweight(to_tsvector('simple', coalesce(immutable_array_to_string(alt_titles, ' '), '')), 'B') ||
+    setweight(to_tsvector('simple', coalesce(immutable_array_to_string(author_aliases, ' '), '')), 'C')
   ) stored,
   embedding           vector(768),                  -- reserved for semantic search / similar_books
   updated_at          timestamptz not null default now()
