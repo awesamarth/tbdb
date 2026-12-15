@@ -48,7 +48,7 @@ export function workDocument(w: {
     w.author_names.length ? `by ${w.author_names.slice(0, 3).join(", ")}` : "",
     w.series.length ? `Series: ${w.series.join(", ")}.` : "",
     w.subjects.length ? `Genres and themes: ${w.subjects.slice(0, 20).join(", ")}.` : "",
-    w.description ? w.description.slice(0, 1200) : "",
+    w.description ? w.description.slice(0, 600) : "", // the opening says what a book is about; longer only costs tokens
     w.subject_people.length ? `Characters: ${w.subject_people.slice(0, 8).join(", ")}.` : "",
     w.subject_places.length ? `Setting: ${w.subject_places.slice(0, 6).join(", ")}.` : "",
   ];

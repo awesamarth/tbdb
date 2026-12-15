@@ -39,7 +39,7 @@ const t0 = performance.now();
 const log = (m: string) => console.log(`[${((performance.now() - t0) / 1000).toFixed(1).padStart(6)}s] ${m}`);
 
 const SCHEMA = {
-  text: { type: "string", embed: EMBED_MODEL },
+  text: { type: "string", embed: EMBED_MODEL, filterable: false },
   subjects: { type: "[]string", filterable: true },
   year: { type: "int", filterable: true },
   popularity: { type: "float", filterable: false },
