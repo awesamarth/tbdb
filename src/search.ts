@@ -93,6 +93,21 @@ async function run<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+let embedEndpoint = true;
+/** The query's vector from shoal's /x/embed (same model and vectors as ["Embed", text]); null where unsupported. */
+async function embedQuery(text: string): Promise<number[] | null> {
+  if (!embedEndpoint) return null;
+  const res = await fetch(new URL("/x/embed", SEARCH_URL!), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ texts: [text] }),
+    signal: AbortSignal.timeout(Number(process.env.SEARCH_TIMEOUT_MS ?? 10_000)),
+  });
+  if (res.status === 404 || res.status === 405) { embedEndpoint = false; return null; }
+  if (!res.ok) throw new Error(`embed failed: ${res.status}`);
+  return ((await res.json()) as { vectors: number[][] }).vectors[0] ?? null;
+}
+
 /**
  * Nearest works to a free-text description ("cozy fantasy with found family"): the nearest across the
  * whole catalog plus the nearest well-read works (SIMILAR_NAMESPACE), merged. Over 13.5M works the
@@ -103,9 +118,11 @@ export async function semanticSearch(text: string, topK: number, filters: Semant
   return run(async () => {
     const f = toFilters(filters) as any;
     const c = searchClient()!;
+    // embed once, query both namespaces with the same vector (turbopuffer cloud: the backend embeds)
+    const vector = await embedQuery(text);
     const query = (namespace: string, k: number, nprobe: number) =>
       c.namespace(namespace).query({
-        rank_by: ["text", "ANN", ["Embed", text]] as any,
+        rank_by: ["text", "ANN", vector ?? ["Embed", text]] as any,
         top_k: k,
         filters: f,
         include_attributes: false as any,
