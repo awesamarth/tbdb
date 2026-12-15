@@ -50,6 +50,8 @@ Other clients:
 { "mcpServers": { "tbdb": { "url": "https://tbdb.awesamarth.dev/mcp" } } }
 ```
 
+Listed in the official [MCP Registry](https://registry.modelcontextprotocol.io) as `dev.awesamarth/tbdb` (`server.json`; publish with `mcp-publisher publish` after a DNS login for awesamarth.dev).
+
 Local (stdio): `{ "command": "bun", "args": ["/path/to/tbdb/src/mcp-stdio.ts"] }`.
 
 For agents and crawlers: [`/llms.txt`](https://tbdb.awesamarth.dev/llms.txt) (how to use the API),

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "dev.awesamarth/tbdb",
+  "title": "TBDB — The Book Database",
+  "description": "Search 39.7M books by title, ISBN or meaning; editions, authors, similar books. No key.",
+  "version": "0.1.0",
+  "websiteUrl": "https://tbdb.awesamarth.dev/",
+  "remotes": [{ "type": "streamable-http", "url": "https://tbdb.awesamarth.dev/mcp" }]
+}
