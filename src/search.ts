@@ -52,7 +52,8 @@ export function workDocument(w: {
     w.subject_people.length ? `Characters: ${w.subject_people.slice(0, 8).join(", ")}.` : "",
     w.subject_places.length ? `Setting: ${w.subject_places.slice(0, 6).join(", ")}.` : "",
   ];
-  return parts.filter(Boolean).join("\n");
+  // toWellFormed: catalog text has the odd lone surrogate, which tokenizers reject
+  return parts.filter(Boolean).join("\n").toWellFormed();
 }
 
 type Hit = { id: number; distance: number };

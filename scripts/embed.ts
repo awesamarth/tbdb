@@ -85,11 +85,11 @@ if (TO_FILE) {
   if (fs.existsSync(idsPath)) fs.truncateSync(idsPath, keep * 8);
   if (fs.existsSync(vecsPath)) fs.truncateSync(vecsPath, keep * DIMS * 4);
   if (keep > 0) {
-    const fd = fs.openSync(idsPath, "r");
-    const b = Buffer.alloc(8);
-    fs.readSync(fd, b, 0, 8, (keep - 1) * 8);
-    fs.closeSync(fd);
-    startAfter = Math.max(startAfter, Number(b.readBigUInt64LE()));
+    // resume after the largest id written (not the last: older runs could write batches out of order)
+    const all = new BigUint64Array(fs.readFileSync(idsPath).buffer.slice(0, keep * 8));
+    let max = 0n;
+    for (const id of all) if (id > max) max = id;
+    startAfter = Math.max(startAfter, Number(max));
     log(`resuming ${TO_FILE} after id ${startAfter} (${keep.toLocaleString()} vectors there)`);
   }
   idsOut = fs.createWriteStream(idsPath, { flags: "a" });
@@ -127,8 +127,17 @@ async function embedHere(texts: string[]): Promise<number[][]> {
   }
 }
 
-/** Batches finish out of order; the files must stay in id order, so write them in submission order. */
-async function drainFile(final = false) {
+/**
+ * Batches finish out of order; the files must stay in id order, so write them in submission order.
+ * Several batches call this concurrently: run one drain at a time (two interleaved drains could
+ * write a later batch first, or ids and vectors of different batches in different orders).
+ */
+let draining: Promise<void> = Promise.resolve();
+function drainFile(final = false): Promise<void> {
+  draining = draining.then(() => drainNow(final));
+  return draining;
+}
+async function drainNow(final: boolean) {
   while (fileQueue.length && (final || fileQueue.length > CONCURRENCY)) {
     const { ids, vecs } = await fileQueue.shift()!;
     const ib = Buffer.alloc(ids.length * 8);
