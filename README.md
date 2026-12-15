@@ -11,13 +11,26 @@ the next generation of reading apps and agents.
 
 ## Status
 
-Early, and live at **https://tbdb.awesamarth.dev**. ~96k of the most-read books, 1.25M editions and
-963k ISBNs, cleaned and deduplicated from the [Open Library data dumps](https://openlibrary.org/developers/dumps) (CC0)
-and ranked by reading activity. ISBN lookup covers more: every ISBN in the full Open Library dump
-(~35M), plus the Library of Congress catalog for books Open Library doesn't have yet.
+Live at **https://tbdb.awesamarth.dev**. The whole [Open Library](https://openlibrary.org/developers/dumps)
+catalog (CC0), cleaned and deduplicated, plus new books from the Library of Congress:
 
-On 8,478 ISBNs from real Goodreads libraries, ISBN lookup finds 85%; Open Library finds
-81%. For books published since 2025 the gap is wider (about 72% vs 52%).
+| | |
+|---|---|
+| Books (works) | 39.7M |
+| Editions | 57.5M |
+| Authors | 14.2M |
+| ISBNs | 35.0M |
+
+Every book is searchable, not just popular ones. Vibe search and similar books cover the 13.5M
+books with a description, subjects or readers.
+
+**Cleaning, measured:** duplicate works and authors are merged only on agreeing evidence (title,
+subtitle, first author, dates, Wikidata/VIAF ids). On a Goodreads benchmark, 0 of 32 merged pairs
+were wrong (translations aside, which Goodreads also groups); hand-checked author merges are about
+0.3% wrong. Translated titles are searchable ("Kafka on the Shore" finds 海辺のカフカ).
+
+**ISBN lookup:** on 8,478 ISBNs from real Goodreads libraries TBDB finds 85%, Open Library 81%;
+for books published since 2025, about 72% vs 52%.
 
 ## MCP
 
@@ -41,9 +54,10 @@ Local (stdio): `{ "command": "bun", "args": ["/path/to/tbdb/src/mcp-stdio.ts"] }
 
 ## REST API
 
-Every `{id}` accepts a TBDB id (`893414`) or an Open Library key (`OL893414W`). TBDB ids are
-the numeric part of the Open Library key, so they are stable across rebuilds. Works merged as
-duplicates keep resolving through redirects.
+Every `{id}` accepts a TBDB id (`893414`) or a key: Open Library (`OL893414W`), Library of Congress
+(`LC2026938716W`) or TBDB (`TB1000000001W`, editions Open Library never grouped into a work). TBDB ids
+are the numeric part of the key, so they are stable across rebuilds. Works merged as duplicates keep
+resolving through redirects.
 
 | Endpoint | |
 |---|---|
@@ -65,25 +79,27 @@ curl  https://tbdb.awesamarth.dev/v1/isbn/0441172717
 curl 'https://tbdb.awesamarth.dev/v1/search?mode=vibe&q=hard%20sci-fi%20about%20first%20contact'
 ```
 
-ISBN `source`: `tbdb` (the curated catalog: full book record), `openlibrary` (the full Open Library
-dump: edition, authors, and the book record when it's in the curated catalog) or `loc` (Library of
-Congress, looked up on first request and cached: title, authors, publisher, year, pages, language).
+ISBN `source`: `tbdb` (the catalog), `loc` (a Library of Congress record in the catalog), or an
+external source looked up on first request and cached (title, authors, publisher, year, pages, language).
 
 Fair-use rate limits: 1,200 requests/min per IP (20/s), 60/min for vibe search (`X-RateLimit-*` headers).
 
 ## How it works
 
-- **Catalog:** Postgres. `scripts/ingest.ts` streams the Open Library dumps (filtered with ripgrep,
-  so only selected books reach Postgres); `db/transform.sql` cleans them: stable ids, duplicate
-  works merged, subjects normalised (characters, places, series and awards split out),
-  descriptions stripped of catalogue markup, ISBN-10s normalised to ISBN-13, sane first-publication
-  years.
-- **Keyword search:** Postgres full-text search + `pg_trgm` for typos, blended with popularity.
-- **Vibe search and similar books:** a turbopuffer-compatible backend, via the official
-  `@turbopuffer/turbopuffer` SDK. In production that's shoal, a turbopuffer-compatible engine
-  (`SEARCH_URL`), with embeddings (bge-small-en-v1.5) computed by the backend. Pointing
-  `SEARCH_URL` at turbopuffer cloud works too. If the backend is down, everything except vibe
-  search keeps working, and similar books falls back to shared subjects.
+- **Catalog:** Postgres, built from the full Open Library dumps (`scripts/build-catalog.ts`,
+  `db/build-catalog.sql`): follows Open Library's redirects, merges duplicate authors and works on
+  agreeing evidence, gives orphan editions a work, normalises subjects, and flags notebook-style
+  junk (`low_content`, demoted in search, not deleted). Library of Congress records for 2025–26 are
+  harvested (`scripts/harvest-loc.ts`) and merged (`db/merge-loc.sql`, which measures its own
+  matching error).
+- **Keyword search:** Postgres full-text search over titles, other titles and author aliases, a
+  compact ranking table for the most-read books (`db/search-hot.sql`), `pg_trgm` for typos, and
+  always the full catalog for anything else.
+- **Vibe search and similar books:** shoal, a turbopuffer-compatible
+  engine, via the official `@turbopuffer/turbopuffer` SDK (`SEARCH_URL`; turbopuffer cloud works
+  too). 13.5M bge-small-en-v1.5 vectors with 1-bit IVF codes and f16 storage (13 GB). Vibe search
+  merges the nearest across the catalog with the nearest well-read books; similar books draws from
+  the well-read books. If the backend is down, everything except vibe search keeps working.
 - **API + MCP:** Bun + Hono; MCP over Streamable HTTP at `/mcp` and over stdio.
 
 ## Development
@@ -98,24 +114,21 @@ bun test             # needs a loaded database; set SEARCH_URL to include semant
 
 ### Loading data
 
-Download the Open Library dumps (authors, works, editions, ratings, reading-log) into `data/raw/`
-(`aria2c -x 16` is much faster than curl; archive.org throttles each connection), then:
-
 ```sh
-bun run ingest --top 100000
-SEARCH_URL=http://127.0.0.1:7181 bun scripts/embed.ts --reset    # index into shoal / turbopuffer
+node scripts/build-catalog.ts                  # Open Library dumps -> build database (tbdb_cat)
+psql -d tbdb_cat -f db/build-catalog.sql       # clean + merge
+bun scripts/harvest-loc.ts --years 2025,2026 && bun scripts/harvest-loc.ts --parse && bun scripts/harvest-loc.ts --load
+psql -d tbdb_cat -v apply=1 -f db/merge-loc.sql
+scripts/ship-catalog.sh prepare|stream|index|switch   # stream to the server, index, swap databases
 ```
 
-Pipeline: `popularity → works → authors → editions → transform`. Each step can be run on its own
-(`--steps transform`). `scripts/embed.ts --resume` continues an interrupted index run, and
-`scripts/sync-search.ts` copies an index between backends with its vectors (embed on a fast
-machine, serve from a small one).
+Vectors: `scripts/embed.ts --to-file DIR --embed-url http://127.0.0.1:7190` embeds on a GPU
+(`scripts/embed-server.py`, same vectors as shoal's), then `scripts/load-vectors.ts` loads them.
 
 ### Deploying
 
 `scripts/deploy.sh` syncs code to the VPS and restarts the `tbdb` systemd unit
-(`deploy/tbdb.service`, `deploy/shoald.service`). `scripts/deploy.sh --db` also pushes the
-local catalog database.
+(`deploy/tbdb.service`, `deploy/shoald-v2.service`).
 
 ## Data and license
 
@@ -127,4 +140,5 @@ rough signal, not Goodreads ratings.
 ## Known data issues
 
 - Some first-publication years are still a later edition's (e.g. *The Lord of the Rings*)
-- Vibe search sometimes matches on words rather than meaning (hybrid search is next)
+- Vibe search uses a small embedding model and sometimes matches words rather than meaning
+- New books come from the Library of Congress for 2025–26; there is no monthly refresh yet
