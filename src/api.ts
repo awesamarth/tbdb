@@ -35,8 +35,11 @@ setInterval(() => {
   for (const [key, w] of windows) if (w.start < cutoff) windows.delete(key);
 }, 60_000).unref();
 
+// Caddy sets X-Real-IP to the client (CF-Connecting-IP when the request came through Cloudflare's
+// ranges, else the peer), overwriting anything the client sent. X-Forwarded-For's first entry is
+// client-controlled behind Cloudflare, so it is only a fallback for running without Caddy.
 const clientIp = (c: Context) =>
-  c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || c.req.header("x-real-ip") || "local";
+  c.req.header("x-real-ip") || c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || "local";
 
 /** Counts one request against `bucket`. Returns a 429 response if over the limit. */
 function limit(c: Context, bucket: string, max: number) {
