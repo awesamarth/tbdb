@@ -647,23 +647,50 @@ export async function getAuthor(idOrKey: string): Promise<Author | null> {
   return r ? toAuthor(r) : null;
 }
 
+// Measured on 36 well-known-author queries + 20 obscure authors (bench/authors-eval.ts).
+const AUTHOR_POPULARITY_WEIGHT = 0.08;
+
 export async function searchAuthors(q: string, limitRaw?: number): Promise<Author[]> {
   const query = q.trim().slice(0, 200);
   if (!query) return [];
   const limit = clamp(limitRaw, 1, 50, 10);
-  // Authors with 3+ works first (small partial index), then everyone else.
-  const tier = (known: boolean, n: number) => sql`
-    select a.* from (
-      select a.* from authors a
-      where ${known ? sql`a.work_count >= 3` : sql`a.work_count < 3`}
-        and (a.name ilike ${"%" + query + "%"} or ${query} <% a.name)
-      limit 2000
-    ) a
-    order by (lower(a.name) = lower(${query})) desc,
-             word_similarity(${query}, a.name) + ln(1 + a.work_count) / 4 desc, a.id
-    limit ${n}`;
-  const rows = [...(await tier(true, limit))];
-  if (rows.length < limit) rows.push(...(await tier(false, limit - rows.length)));
+  const like = "%" + query.replace(/[\\%_]/g, "\\$&") + "%";
+  // Authors people read (author_hot: name and alternate names, typo-tolerant) plus anyone with exactly
+  // this name, ranked by match + popularity. An alternate-name match counts less than the name itself.
+  const read = await sql.begin(async (tx) => {
+    await tx`select set_config('pg_trgm.word_similarity_threshold', '0.45', true)`;
+    const top = await tx`
+      with cand as (
+        select h.id, h.name, h.search_names, h.popularity from author_hot h
+        where ${query.length >= 3} and (${query} <% h.search_names or h.search_names ilike ${like})
+        union
+        select a.id, a.name, a.name, a.popularity from authors a
+        where lower(a.name) = lower(${query}) and (a.popularity = 0 or ${query.length < 3}) -- else already in author_hot
+      )
+      select id from cand
+      order by greatest(word_similarity(${query}, name), 0.8 * word_similarity(${query}, search_names))
+                 + 0.3 * (lower(name) = lower(${query}))::int
+                 + ${AUTHOR_POPULARITY_WEIGHT} * ln(1 + popularity) desc, id
+      limit ${limit}`;
+    const ids = top.map((r: any) => Number(r.id));
+    if (!ids.length) return [];
+    const full = new Map((await tx`select * from authors where id = any(${sql.array(ids, "int8")})`).map((r: any) => [Number(r.id), r]));
+    return ids.map((id: number) => full.get(id)).filter(Boolean);
+  });
+  const rows = [...read];
+  if (rows.length < limit) {
+    // Everyone else (nobody reads their books yet): the closest names.
+    const more = await sql`
+      select a.* from (
+        select a.* from authors a
+        where a.popularity = 0 and (a.name ilike ${like} or ${query} <% a.name)
+          and a.id <> all(${sql.array(rows.length ? rows.map((r: any) => r.id) : [0], "int8")})
+        limit 2000
+      ) a
+      order by word_similarity(${query}, a.name) + ln(1 + a.work_count) / 4 desc, a.id
+      limit ${limit - rows.length}`;
+    rows.push(...more);
+  }
   return rows.map(toAuthor);
 }
 

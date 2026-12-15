@@ -149,6 +149,15 @@ describe("REST API", () => {
     expect(works.body.results.length).toBeGreaterThan(0);
   });
 
+  test("author search: the author people read first, alternate names, typos", async () => {
+    for (const [q, name] of [["herbert", "Frank Herbert"], ["tolkein", "Tolkien"], ["agatha christy", "Agatha Christie"]] as const) {
+      const { body } = await get("/v1/authors?q=" + encodeURIComponent(q));
+      expect(body.results[0]?.name).toContain(name);
+    }
+    const { body } = await get("/v1/authors?q=" + encodeURIComponent("haruki murakami"));
+    expect(body.results.some((a: any) => a.id === 382524)).toBe(true); // 村上春樹, found by alternate name
+  });
+
   test("limits are clamped", async () => {
     const { body } = await get("/v1/search?q=the&limit=100000");
     expect(body.limit).toBe(100);
