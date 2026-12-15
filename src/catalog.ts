@@ -669,7 +669,8 @@ export async function searchAuthors(q: string, limitRaw?: number): Promise<Autho
       )
       select id from cand
       order by greatest(word_similarity(${query}, name), 0.8 * word_similarity(${query}, search_names))
-                 + 0.3 * (lower(name) = lower(${query}))::int
+                 + 0.3 * (lower(name) = lower(${query})
+                          or (' | ' || lower(search_names) || ' | ') like ${"% | " + query.toLowerCase().replace(/[\\%_]/g, "\\$&") + " | %"})::int
                  + ${AUTHOR_POPULARITY_WEIGHT} * ln(1 + popularity) desc, id
       limit ${limit}`;
     const ids = top.map((r: any) => Number(r.id));

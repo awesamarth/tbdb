@@ -18,7 +18,7 @@ const KNOWN: [string, string[]][] = [
   ["tolstoy", ["tolstoy"]], ["hemingway", ["ernest hemingway"]], ["colleen hoover", ["colleen hoover"]],
   ["hoover", ["colleen hoover"]], ["sally rooney", ["sally rooney"]], ["weir", ["andy weir"]],
   ["sarah j maas", ["sarah j. maas"]], ["maas", ["sarah j. maas"]], ["dostoevsky", ["dostoevsky", "dostoyevsky", "dostoievski", "достоевский"]],
-  ["haruki", ["haruki murakami", "村上春樹"]], ["rick riordan", ["rick riordan"]], ["riordan", ["rick riordan"]],
+  ["haruki", ["haruki murakami", "村上春樹"]], ["haruki murakami", ["村上春樹"]], ["rick riordan", ["rick riordan"]], ["riordan", ["rick riordan"]],
   ["kafka", ["franz kafka"]], ["camus", ["albert camus"]], ["neil gaimen", ["neil gaiman"]],
 ];
 
