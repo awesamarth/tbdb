@@ -443,7 +443,11 @@ export async function vibeSearch(
   const limit = clamp(p.limit, 1, 50, 20);
   const offset = clamp(p.offset, 0, 150, 0);
   const text = q.trim().slice(0, 500);
-  const oversample = Math.min(250, (offset + limit) * 3);
+  // Rank a wide pool by similarity + how widely read: over 13.5M works the raw nearest are mostly
+  // obscure title-alikes ("Vampire Romance" x3 for "vampire romance"). Weight 0.04 picked on 30 queries
+  // (0.012 → title-alikes, 0.04 → Vampire Kisses, How to Be a Stoic, Horrorstör; 0.05+ drifts to
+  // merely popular books). Obscure works still win when they match clearly better.
+  const oversample = Math.max(100, (offset + limit) * 2);
   const hits = await semanticSearch(text, oversample, {
     subject: p.subject?.trim() || undefined,
     year_from: p.year_from,
@@ -456,7 +460,7 @@ export async function vibeSearch(
     .map((h) => {
       const r = rows.get(h.id)!;
       const similarity = 1 - h.distance;
-      const score = similarity + Math.log1p(r.popularity) * 0.012 - (lowValue.test(r.title) ? 0.1 : 0);
+      const score = similarity + Math.log1p(r.popularity) * 0.04 - (lowValue.test(r.title) ? 0.1 : 0);
       return { r, similarity, score };
     })
     .sort((a, b) => b.score - a.score);
@@ -476,17 +480,25 @@ export async function vibeSearch(
  * (at most 3 books per author, so a series doesn't crowd out everything else);
  * falls back to IDF-weighted shared subjects.
  */
+const SIMILAR_POPULARITY_WEIGHT = 0.04;
+
 export async function similarWorks(idOrKey: string, limit = 10): Promise<WorkSummary[] | null> {
   const workId = await resolveWorkId(idOrKey);
   if (workId == null) return null;
   const n = clamp(limit, 1, 50, 10);
   try {
-    const hits = await semanticNeighbours(workId, Math.min(100, n * 4));
+    const hits = await semanticNeighbours(workId, 300);
     if (hits?.length) {
       const rows = await worksByIds(hits.map((h) => h.id));
+      // similarity + how widely read (measured: weight 0.04 on log popularity, see search.ts)
+      const ranked = hits
+        .filter((h) => rows.has(h.id))
+        .map((h) => ({ h, s: 1 - h.distance + SIMILAR_POPULARITY_WEIGHT * Math.log1p(rows.get(h.id)!.popularity) }))
+        .sort((a, b) => b.s - a.s)
+        .map((x) => x.h);
       const perAuthor = new Map<string, number>();
       const out: WorkSummary[] = [];
-      for (const h of hits) {
+      for (const h of ranked) {
         const r = rows.get(h.id);
         if (!r) continue;
         const w = toWorkSummary(r);

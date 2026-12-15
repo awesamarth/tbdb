@@ -9,7 +9,22 @@
 import Turbopuffer from "@turbopuffer/turbopuffer";
 
 export const SEARCH_URL = process.env.SEARCH_URL ?? null;
-export const NAMESPACE = process.env.SEARCH_NAMESPACE ?? "tbdb-works-v1";
+export const NAMESPACE = process.env.SEARCH_NAMESPACE ?? "tbdb-works-v2";
+/**
+ * "More like this" draws from the well-read works only (popularity >= 50, ~40k), same vectors.
+ * Measured against Goodreads' "readers also enjoyed" for 32 books (share of our top 10 in their
+ * list): all 13.5M 0.05, popularity >= 20 0.07, old 96k slice 0.09, popularity >= 50 0.11.
+ * Across the full catalog, near-duplicate obscure titles crowd out the books people go on to read.
+ */
+export const SIMILAR_NAMESPACE = process.env.SEARCH_SIMILAR_NAMESPACE ?? "tbdb-similar-v1";
+/**
+ * IVF clusters probed per segment (shoal's x_nprobe; ignored by turbopuffer). Measured on the
+ * 13.5M-work namespace on the 2-core VPS, warm, against exact search (15 Dec):
+ *   unfiltered 16: 66 ms, recall@10 0.92 | 24: 87 ms, 0.94 | 32: 109 ms, 0.95 | default: 159 ms, 0.96
+ *   subject-filtered 4: 89 ms, 0.80 | 8: 142 ms, 0.82 | 16: 370 ms, 0.87
+ */
+const NPROBE = Number(process.env.SEARCH_NPROBE ?? 24);
+const NPROBE_FILTERED = Number(process.env.SEARCH_NPROBE_FILTERED ?? 8);
 export const EMBED_MODEL = process.env.SEARCH_EMBED_MODEL ?? "baai/bge-small-en-v1.5";
 
 let client: Turbopuffer | null = null;
@@ -78,20 +93,35 @@ async function run<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Nearest works to a free-text description ("cozy fantasy with found family"). */
+/**
+ * Nearest works to a free-text description ("cozy fantasy with found family"): the nearest across the
+ * whole catalog plus the nearest well-read works (SIMILAR_NAMESPACE), merged. Over 13.5M works the
+ * plain nearest are mostly obscure title-alikes, so a book like Harry Potter can be just outside them
+ * even when it is what the query describes; the caller ranks the merged pool.
+ */
 export async function semanticSearch(text: string, topK: number, filters: SemanticFilters = {}): Promise<Hit[]> {
   return run(async () => {
-    const res = await ns().query({
-      rank_by: ["text", "ANN", ["Embed", text]] as any,
-      top_k: topK,
-      filters: toFilters(filters) as any,
-      include_attributes: false as any,
-    });
-    return (res.rows ?? []).map((r: any) => ({ id: Number(r.id), distance: r.$dist }));
+    const f = toFilters(filters) as any;
+    const c = searchClient()!;
+    const query = (namespace: string, k: number, nprobe: number) =>
+      c.namespace(namespace).query({
+        rank_by: ["text", "ANN", ["Embed", text]] as any,
+        top_k: k,
+        filters: f,
+        include_attributes: false as any,
+        ...({ x_nprobe: nprobe } as any),
+      });
+    const [all, read] = await Promise.all([
+      query(NAMESPACE, topK, f ? NPROBE_FILTERED : NPROBE),
+      query(SIMILAR_NAMESPACE, 100, 32), // ~40k works: cheap at any nprobe
+    ]);
+    const hits = new Map<number, Hit>();
+    for (const r of [...(all.rows ?? []), ...(read.rows ?? [])] as any[]) hits.set(Number(r.id), { id: Number(r.id), distance: r.$dist });
+    return [...hits.values()].sort((a, b) => a.distance - b.distance);
   });
 }
 
-/** Nearest works to an existing work, using its stored vector. null if the work isn't indexed. */
+/** Well-read works nearest to an existing work (its stored vector). null if the work isn't indexed. */
 export async function semanticNeighbours(workId: number, topK: number): Promise<Hit[] | null> {
   return run(async () => {
     const self = await ns().query({
@@ -102,10 +132,11 @@ export async function semanticNeighbours(workId: number, topK: number): Promise<
     });
     const vector = (self.rows?.[0] as any)?.embed_text as number[] | undefined;
     if (!vector) return null;
-    const res = await ns().query({
+    const res = await searchClient()!.namespace(SIMILAR_NAMESPACE).query({
       rank_by: ["embed_text", "ANN", vector] as any,
       top_k: topK + 1,
       include_attributes: false as any,
+      ...({ x_nprobe: NPROBE } as any),
     });
     return (res.rows ?? [])
       .map((r: any) => ({ id: Number(r.id), distance: r.$dist }))

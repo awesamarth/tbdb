@@ -96,9 +96,11 @@ describe("REST API", () => {
   });
 
   test("ISBN lookup resolves edition and work, from ISBN-10 or ISBN-13", async () => {
+    // an edition with both ISBNs, found through the isbns index (a scan of 57M editions is too slow)
     const [row] = await sql`
       select i.isbn13, e.isbn_10[1] as isbn10 from isbns i join editions e on e.id = i.edition_id
-      where cardinality(e.isbn_10) > 0 and i.isbn13 = e.isbn_13[1] limit 1`;
+      where i.isbn13 in ('9780441172719', '9780590353427', '9780061120084') and cardinality(e.isbn_10) > 0
+        and i.isbn13 = any(e.isbn_13) limit 1`;
     if (!row) return; // no editions loaded yet
     const a = await get(`/v1/isbn/${row.isbn13}`);
     expect(a.status).toBe(200);
