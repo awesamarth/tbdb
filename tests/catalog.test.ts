@@ -213,6 +213,9 @@ describe("agent discovery", () => {
     expect(await (await app.request("/robots.txt")).text()).toContain("Allow: /");
     expect(await (await app.request("/sitemap.xml")).text()).toContain("/llms.txt");
     expect((await get("/.well-known/api-catalog")).body.linkset.length).toBeGreaterThan(1);
+    const sec = await (await app.request("/.well-known/security.txt")).text();
+    expect(sec).toMatch(/^Contact: mailto:.+@.+$/m);
+    expect(new Date(sec.match(/^Expires: (.+)$/m)![1]!).getTime()).toBeGreaterThan(Date.now());
 
     const card = (await get("/mcp/server-card")).body;
     expect(card.name).toMatch(/^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/);

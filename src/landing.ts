@@ -242,8 +242,9 @@ curl '${base}/v1/search?mode=vibe&amp;q=cozy+fantasy+with+found+family'</code></
 
 <footer>
   <div class="wrap">
-    <span>Data from <a href="https://openlibrary.org">Open Library</a> (CC0). Covers from the Open Library Covers API.</span>
+    <span>Data from <a href="https://openlibrary.org">Open Library</a> (CC0) and the <a href="https://www.loc.gov">Library of Congress</a>. Covers from the Open Library Covers API.</span>
     <span>Vibe search runs on <a href="https://huggingface.co/BAAI/bge-small-en-v1.5">bge-small</a> embeddings.</span>
+    <span>For agents: <a href="/llms.txt">llms.txt</a> · <a href="/openapi.json">OpenAPI</a> · <a href="/mcp/server-card">MCP server card</a></span>
   </div>
 </footer>
 

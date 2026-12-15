@@ -7,6 +7,8 @@ import type { Hono } from "hono";
 
 type Opts = { version: string; repoUrl: string | null; baseUrl: (c: any) => string; rateLimit: number; vibeRateLimit: number };
 
+const SECURITY_CONTACT = process.env.SECURITY_CONTACT ?? "samarth@awesamarth.dev";
+
 const json = (body: unknown, type: string) =>
   new Response(JSON.stringify(body, null, 2), { headers: { "content-type": type, "cache-control": "public, max-age=3600" } });
 const text = (body: string, type: string) =>
@@ -259,6 +261,13 @@ export function mountAgentRoutes(app: Hono, o: Opts) {
       ],
     }, 'application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"');
   });
+  // RFC 9116. Expires is required (< 1 year ahead); generated, since the contact is the only content.
+  const security = (c: any) => {
+    const expires = new Date(Date.now() + 180 * 86_400_000).toISOString().replace(/\.\d+Z$/, "Z");
+    return text(`Contact: mailto:${SECURITY_CONTACT}\nExpires: ${expires}\nPreferred-Languages: en, hi\nCanonical: ${o.baseUrl(c)}/.well-known/security.txt\n`, "text/plain");
+  };
+  app.get("/.well-known/security.txt", security);
+  app.get("/security.txt", security);
   const card = (c: any) => json(serverCard(o.baseUrl(c), o), "application/mcp-server-card+json");
   app.get("/mcp/server-card", card);
   app.get("/.well-known/mcp/server-card.json", card);
