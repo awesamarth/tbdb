@@ -125,6 +125,7 @@ export function landingPage({ baseUrl, stats, repoUrl }: { baseUrl: string; stat
 
   .about { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; }
   .about p { color: var(--fg-2); margin: 0 0 14px; }
+  .about p b { color: var(--fg); font-weight: 550; }
   .about ul { margin: 0; padding: 0; list-style: none; }
   .about li { padding: 10px 0; border-bottom: 1px solid var(--line); color: var(--fg-2); font-size: 14px; }
   .about li:first-child { border-top: 1px solid var(--line); }
@@ -220,7 +221,7 @@ curl '${base}/v1/search?mode=vibe&amp;q=cozy+fantasy+with+found+family'</code></
         <tr><td><span>GET</span>/v1/subjects?q=</td><td>Subjects and genres with book counts.</td></tr>
       </tbody>
     </table>
-    <p class="note">Rate limits: 1,200 requests per minute per IP (20 a second), 60 per minute for vibe search.</p>
+    <p class="note">Rate limits: 1,200 requests per minute per IP (20 a second), 60 per minute for vibe search. Building something bigger? <a href="https://x.com/awesamarth_">Get in touch</a>.</p>
   </section>
 
   <section class="block" id="about">
@@ -228,7 +229,8 @@ curl '${base}/v1/search?mode=vibe&amp;q=cozy+fantasy+with+found+family'</code></
     <div class="about">
       <div>
         <h2>Open book data</h2>
-        <p>Goodreads stopped issuing API keys in December 2020, and there has been no free, simple way to get book data into an app since. TBDB is that: the Open Library catalog, cleaned up and deduplicated, behind a REST API and an MCP server.</p>
+        <p>Goodreads stopped issuing API keys in December 2020. Every hobby app, Discord bot and reading tracker built on it broke, and your reading data has been stuck in a walled garden since. TBDB is the open alternative: the Open Library catalog, cleaned up and deduplicated, behind a REST API and an MCP server.</p>
+        <p><b>Built for agents too.</b> Agents can read and recommend books, but only if they have somewhere to look. The MCP server gives them that.</p>
         <p>The data is CC0. The code is MIT${repo ? ` and on <a href="${repo}">GitHub</a>` : ""}.</p>
       </div>
       <ul>
