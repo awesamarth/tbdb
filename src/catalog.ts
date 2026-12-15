@@ -497,12 +497,21 @@ export async function similarWorks(idOrKey: string, limit = 10): Promise<WorkSum
         .map((h) => ({ h, s: 1 - h.distance + SIMILAR_POPULARITY_WEIGHT * Math.log1p(rows.get(h.id)!.popularity) }))
         .sort((a, b) => b.s - a.s)
         .map((x) => x.h);
+      // At most one more book by the seed's own author (Goodreads' "readers also enjoyed" is ~1.4%
+      // same-author; measured on 32 seeds: hits@10 0.106 with 3 per author -> 0.119), 3 per other author.
+      const [seed] = (await worksByIds([workId])).values();
+      const seedAuthors = new Set((seed ? toWorkSummary(seed).authors : []).map((a) => String(a.id)));
+      let seedAuthorBooks = 0;
       const perAuthor = new Map<string, number>();
       const out: WorkSummary[] = [];
       for (const h of ranked) {
         const r = rows.get(h.id);
         if (!r) continue;
         const w = toWorkSummary(r);
+        if (w.authors.some((a) => seedAuthors.has(String(a.id)))) {
+          if (seedAuthorBooks >= 1) continue;
+          seedAuthorBooks++;
+        }
         const author = String(w.authors[0]?.id ?? `none-${w.id}`);
         const seen = perAuthor.get(author) ?? 0;
         if (seen >= 3) continue;

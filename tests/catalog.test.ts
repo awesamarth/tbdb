@@ -277,6 +277,11 @@ describe.skipIf(!process.env.SEARCH_URL)("semantic search (shoal)", () => {
     for (const n of byAuthor.values()) expect(n).toBeLessThanOrEqual(3);
   });
 
+  test("similar books go beyond the seed's own author (at most one more)", async () => {
+    const { body } = await get("/v1/works/OL893414W/similar?limit=10"); // Dune
+    expect(body.results.filter((w: any) => w.authors.some((a: any) => a.name === "Frank Herbert")).length).toBeLessThanOrEqual(1);
+  });
+
   test("vibe search subject filter is case-insensitive", async () => {
     const { body } = await get("/v1/search?mode=vibe&subject=fiction&q=" + encodeURIComponent("a heist novel"));
     expect(body.results.length).toBeGreaterThan(0);

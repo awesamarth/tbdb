@@ -42,10 +42,10 @@ Tools: \`search_books\`, \`discover_books\` (vibe search), \`get_book\`, \`looku
 ## REST endpoints
 
 - \`GET /v1/search?q=&subject=&author=&year_from=&year_to=&limit=&offset=\`: ranked, typo-tolerant keyword search over titles, other-language titles and author names. No \`q\` = browse by popularity. limit 1–100 (default 20). Returns \`{results, total, limit, offset}\`.
-- \`GET /v1/search?mode=vibe&q=&subject=&year_from=&year_to=&limit=&offset=\`: search by meaning ("cozy fantasy with found family", "like The Martian but funnier"). limit 1–50 (default 20), offset up to 150. Each result has \`match\` (0–1).
+- \`GET /v1/search?mode=vibe&q=&subject=&year_from=&year_to=&limit=&offset=\`: search by meaning ("cozy fantasy with found family", "like The Martian but funnier"). limit 1–50 (default 20), offset up to 150. Each result has \`match\`: cosine similarity, usually 0.55–0.85. Compare it within one query (rank, gaps); it is not a calibrated confidence, so a fixed threshold across queries is not meaningful.
 - \`GET /v1/works/{id}\`: one book: title, subtitle, authors, first_publish_year, description, series, awards, subjects, characters (subject_people), places, cover, rating, reading_log, alt_titles (titles in other languages).
 - \`GET /v1/works/{id}/editions?language=eng&limit=&offset=\`: editions of a book, limit 1–100. \`language\` is a MARC code (eng, spa, fre, ger, jpn...).
-- \`GET /v1/works/{id}/similar?limit=\`: similar books (well-read books close in meaning, at most 3 per author), limit 1–50 (default 10).
+- \`GET /v1/works/{id}/similar?limit=\`: similar books: well-read books close in meaning, at most one more by the same author, limit 1–50 (default 10).
 - \`GET /v1/editions/{id}\`: one edition.
 - \`GET /v1/isbn/{isbn}\`: ISBN-10 or ISBN-13 (dashes ok) → \`{isbn13, source, edition, work, authors}\`. \`source\` is \`tbdb\` (catalog), \`loc\` (Library of Congress record) or an external source looked up on first request and cached.
 - \`GET /v1/authors?q=&limit=\`: author search (names and aliases), limit 1–50.
@@ -127,7 +127,7 @@ export function openapi(base: string, o: Opts) {
       "/v1/works/{id}": op("getBook", "Get a book (work)", "Full record: description, authors, series, awards, subjects, characters, places, ratings, other-language titles.", [idParam("work")], ref("Work")),
       "/v1/works/{id}/editions": op("getBookEditions", "Editions of a book", "Editions (printings) of a work, with ISBNs, publishers, pages and languages.",
         [idParam("work"), q("language", "MARC language code, e.g. eng, spa, fre"), limitP(100, 20), offsetP], list("Edition", true)),
-      "/v1/works/{id}/similar": op("similarBooks", "Similar books", "Well-read books closest in meaning to this one, at most 3 per author.", [idParam("work"), limitP(50, 10)], list("WorkSummary")),
+      "/v1/works/{id}/similar": op("similarBooks", "Similar books", "Well-read books closest in meaning to this one; at most one more book by the same author, 3 per other author.", [idParam("work"), limitP(50, 10)], list("WorkSummary")),
       "/v1/editions/{id}": op("getEdition", "Get an edition", "One edition (printing).", [idParam("edition")], ref("Edition")),
       "/v1/isbn/{isbn}": op("lookupIsbn", "Look up an ISBN", "ISBN-10 or ISBN-13 (dashes allowed) to its edition and book.",
         [{ name: "isbn", in: "path", required: true, schema: { type: "string" }, description: "ISBN-10 or ISBN-13, e.g. 0441172717" }], ref("IsbnResult")),
@@ -151,7 +151,7 @@ export function openapi(base: string, o: Opts) {
             rating: { type: ["object", "null"], properties: { average: { type: "number" }, count: { type: "integer" } } },
             edition_count: { type: "integer" }, popularity: { type: "integer", description: "Open Library reading activity" },
             series: { type: "array", items: { type: "string" } }, subjects: { type: "array", items: { type: "string" } },
-            match: { type: "number", description: "Vibe search and similar books only: closeness in meaning, 0–1" },
+            match: { type: "number", description: "Vibe search and similar books only: cosine similarity (usually 0.55–0.85). Relative within one query, not a calibrated confidence" },
           },
         },
         Work: {

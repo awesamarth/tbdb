@@ -193,7 +193,7 @@ export function createMcpServer() {
     "similar_books",
     {
       title: "Similar books",
-      description: "Books similar to a given book, based on shared specific subjects, characters, settings and author.",
+      description: "Well-read books similar in meaning to a given book (what readers might enjoy next). At most one more book by the same author, so results reach beyond the series.",
       inputSchema: {
         id: z.string().describe("TBDB work id or Open Library work key"),
         limit: z.number().int().min(1).max(30).default(10),
