@@ -8,7 +8,8 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import * as gr from "../../goodreads-api/src/goodreads.ts";
+// Needs a checkout of github.com/awesamarth/goodreads-mcp (GOODREADS_API_DIR, default ../goodreads-api).
+const gr: any = await import(join(process.env.GOODREADS_API_DIR ?? join(import.meta.dir, "../../goodreads-api"), "src/goodreads.ts"));
 
 const { values: a } = parseArgs({ options: { users: { type: "string", default: "40" }, "per-user": { type: "string", default: "300" } } });
 const OUT = join(import.meta.dir, "data", "goodreads-editions.jsonl");

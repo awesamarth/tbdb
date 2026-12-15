@@ -1,7 +1,7 @@
 -- Author search: authors.popularity (sum of the author's works' popularity) and author_hot, a compact
 -- copy of the authors people read with searchable names (name + alternate names, so "Haruki Murakami"
 -- finds 村上春樹) and a trigram index, small enough to stay in memory (like search_hot for works).
--- Run after the catalog is loaded (scripts/ship-catalog.sh index). Idempotent.
+-- Run after the catalog is loaded (after indexing). Idempotent.
 set work_mem = '256MB';
 
 alter table authors add column if not exists popularity bigint not null default 0;

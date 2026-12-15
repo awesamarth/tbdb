@@ -267,7 +267,7 @@ where not exists (select 1 from isbns i where i.isbn13 = x)
 order by x, n.lccn desc;
 
 -- ===========================================================================
--- 4. Apply here (the delta tables above ship to the server with scripts/ship-catalog.sh loc)
+-- 4. Apply here (the delta tables above ship to the server)
 -- ===========================================================================
 \set no_search_hot 1
 \ir apply-loc.sql

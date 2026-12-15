@@ -127,7 +127,6 @@ node scripts/build-catalog.ts                  # Open Library dumps -> build dat
 psql -d tbdb_cat -f db/build-catalog.sql       # clean + merge
 bun scripts/harvest-loc.ts --years 2025,2026 && bun scripts/harvest-loc.ts --parse && bun scripts/harvest-loc.ts --load
 psql -d tbdb_cat -v apply=1 -f db/merge-loc.sql
-scripts/ship-catalog.sh prepare|stream|index|switch   # stream to the server, index, swap databases
 ```
 
 Vectors: `scripts/embed.ts --to-file DIR --embed-url http://127.0.0.1:7190` embeds on a GPU
@@ -135,8 +134,9 @@ Vectors: `scripts/embed.ts --to-file DIR --embed-url http://127.0.0.1:7190` embe
 
 ### Deploying
 
-`scripts/deploy.sh` syncs code to the VPS and restarts the `tbdb` systemd unit
-(`deploy/tbdb.service`, `deploy/shoald-v2.service`).
+Any host with Postgres and Bun: `bun src/server.ts` (env: `DATABASE_URL`, `PORT`, `HOST`, `SEARCH_URL`,
+`PUBLIC_URL`). Load the catalog database built above, then run `db/search-hot.sql` and
+`db/author-search.sql` on it.
 
 ## Data and license
 
