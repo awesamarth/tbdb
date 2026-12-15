@@ -449,7 +449,8 @@ export async function vibeSearch(
   // merely popular books). Obscure works still win when they match clearly better.
   const oversample = Math.max(100, (offset + limit) * 2);
   const hits = await semanticSearch(text, oversample, {
-    subject: p.subject?.trim() || undefined,
+    // the index stores subjects as the catalog spells them ("Fiction"): match case-insensitively
+    subject: p.subject?.trim() ? ((await canonicalSubject(p.subject.trim()))?.name ?? p.subject.trim()) : undefined,
     year_from: p.year_from,
     year_to: p.year_to,
   });

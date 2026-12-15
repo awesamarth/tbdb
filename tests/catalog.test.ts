@@ -246,6 +246,11 @@ describe.skipIf(!process.env.SEARCH_URL)("semantic search (shoal)", () => {
     for (const n of byAuthor.values()) expect(n).toBeLessThanOrEqual(3);
   });
 
+  test("vibe search subject filter is case-insensitive", async () => {
+    const { body } = await get("/v1/search?mode=vibe&subject=fiction&q=" + encodeURIComponent("a heist novel"));
+    expect(body.results.length).toBeGreaterThan(0);
+  });
+
   test("vibe search without q is a 400", async () => {
     expect((await get("/v1/search?mode=vibe")).status).toBe(400);
   });
