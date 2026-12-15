@@ -199,6 +199,37 @@ describe("MCP", () => {
   });
 });
 
+describe("agent discovery", () => {
+  test("llms.txt, OpenAPI, robots, sitemap, API catalog, MCP server card", async () => {
+    const llms = await app.request("/llms.txt");
+    expect(llms.headers.get("content-type")).toContain("text/markdown");
+    const md = await llms.text();
+    for (const s of ["/mcp", "/v1/search", "mode=vibe", "/openapi.json", "requests/minute"]) expect(md).toContain(s);
+
+    const spec = (await get("/openapi.json")).body;
+    expect(spec.openapi).toBe("3.1.0");
+    for (const p of ["/v1/search", "/v1/works/{id}", "/v1/isbn/{isbn}", "/v1/authors"]) expect(spec.paths[p]).toBeDefined();
+
+    expect(await (await app.request("/robots.txt")).text()).toContain("Allow: /");
+    expect(await (await app.request("/sitemap.xml")).text()).toContain("/llms.txt");
+    expect((await get("/.well-known/api-catalog")).body.linkset.length).toBeGreaterThan(1);
+
+    const card = (await get("/mcp/server-card")).body;
+    expect(card.name).toMatch(/^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/);
+    expect(card.remotes[0].url).toEndWith("/mcp");
+    expect((await get("/.well-known/ai-catalog.json")).body.entries[0].url).toEndWith("/mcp/server-card");
+  });
+
+  test("home page: discovery links, markdown for agents, JSON-LD for crawlers", async () => {
+    const md = await app.request("/", { headers: { accept: "text/markdown" } });
+    expect(md.headers.get("link")).toContain('rel="api-catalog"');
+    expect(await md.text()).toStartWith("# TBDB");
+    const html = await (await app.request("/", { headers: { accept: "text/html" } })).text();
+    expect(html).toContain("application/ld+json");
+    expect(html).toContain('href="/llms.txt"');
+  });
+});
+
 describe("MCP over HTTP", () => {
   test("initialize + tools/list via /mcp", async () => {
     const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };

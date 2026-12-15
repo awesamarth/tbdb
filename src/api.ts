@@ -4,6 +4,7 @@ import * as catalog from "./catalog";
 import { handleMcpRequest } from "./mcp";
 import { SearchUnavailable } from "./search";
 import { landingPage } from "./landing";
+import { discoveryLinks, jsonLd, llmsTxt, mountAgentRoutes } from "./agents";
 
 export const app = new Hono();
 
@@ -61,10 +62,21 @@ app.use("/v1/*", async (c, next) => {
 });
 
 app.use("/mcp", async (c, next) => {
-  const limited = limit(c, "mcp", RATE_LIMIT);
+  const limited = limit(c, "mcp", RATE_LIMIT) ?? ((await callsVibeTool(c)) ? limit(c, "vibe", VIBE_RATE_LIMIT) : null);
   if (limited) return limited;
   await next();
 });
+
+/** Whether an MCP request calls discover_books (vibe search), which shares the vibe budget. */
+async function callsVibeTool(c: Context) {
+  if (c.req.method !== "POST") return false;
+  try {
+    const body = await c.req.raw.clone().json();
+    return (Array.isArray(body) ? body : [body]).some((m: any) => m?.method === "tools/call" && m?.params?.name === "discover_books");
+  } catch {
+    return false;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -83,8 +95,19 @@ function found<T>(c: Context, value: T | null, what: string) {
 // Routes
 // ---------------------------------------------------------------------------
 app.get("/", async (c) => {
-  const wantsHtml = (c.req.header("accept") ?? "").includes("text/html") && c.req.query("format") !== "json";
-  if (wantsHtml) return c.html(landingPage({ baseUrl: publicBaseUrl(c), stats: await catalog.stats(), repoUrl: REPO_URL }));
+  const accept = c.req.header("accept") ?? "";
+  c.header("Link", discoveryLinks);
+  c.header("Vary", "Accept");
+  if (accept.includes("text/markdown") || c.req.query("format") === "md") return c.body(llmsTxt(publicBaseUrl(c), agentOpts), 200, { "content-type": "text/markdown; charset=utf-8" });
+  const wantsHtml = accept.includes("text/html") && c.req.query("format") !== "json";
+  if (wantsHtml) {
+    const base = publicBaseUrl(c);
+    const head =
+      `<link rel="alternate" type="text/markdown" href="/llms.txt" title="Guide for AI agents">\n` +
+      `<link rel="service-desc" type="application/vnd.oai.openapi+json" href="/openapi.json">\n` +
+      `<script type="application/ld+json">${JSON.stringify(jsonLd(base)).replace(/</g, "\\u003c")}</script>\n</head>`;
+    return c.html(landingPage({ baseUrl: base, stats: await catalog.stats(), repoUrl: REPO_URL }).replace("</head>", head));
+  }
   return c.json({
     name: "TBDB — The Book Database",
     version: VERSION,
@@ -189,6 +212,10 @@ app.get("/v1/authors/:id/works", async (c) =>
 app.get("/v1/subjects", async (c) =>
   c.json({ results: await catalog.listSubjects({ q: c.req.query("q"), limit: int(c.req.query("limit")) }) }),
 );
+
+// llms.txt, OpenAPI, robots/sitemap, API catalog, MCP server card
+const agentOpts = { version: VERSION, repoUrl: REPO_URL, baseUrl: publicBaseUrl, rateLimit: RATE_LIMIT, vibeRateLimit: VIBE_RATE_LIMIT };
+mountAgentRoutes(app, agentOpts);
 
 // MCP over Streamable HTTP (stateless)
 app.all("/mcp", (c) => handleMcpRequest(c.req.raw));

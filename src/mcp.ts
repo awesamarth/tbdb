@@ -10,7 +10,7 @@ import * as catalog from "./catalog";
 import { SearchUnavailable } from "./search";
 import type { Author, Edition, Work, WorkSummary } from "./catalog";
 
-const INSTRUCTIONS = `TBDB is an open book database (works, editions, authors, ISBNs) bootstrapped from Open Library.
+const INSTRUCTIONS = `TBDB is an open book database: 39.7M works, 57.5M editions, 14.2M authors, 35M ISBNs, from the full Open Library catalog (cleaned) plus the Library of Congress.
 - A "work" is the abstract book (e.g. Dune); an "edition" is a specific printing with ISBNs.
 - IDs: every id argument accepts a TBDB numeric id or an Open Library key (OL45883W works, OL7353617M editions, OL79034A authors).
 - search_books finds books by title/author/keywords. discover_books finds books by meaning, from a description of what the reader wants (mood, themes, tropes, "like X but Y").

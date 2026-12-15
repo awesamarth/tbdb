@@ -52,6 +52,12 @@ Other clients:
 
 Local (stdio): `{ "command": "bun", "args": ["/path/to/tbdb/src/mcp-stdio.ts"] }`.
 
+For agents and crawlers: [`/llms.txt`](https://tbdb.awesamarth.dev/llms.txt) (how to use the API),
+[`/openapi.json`](https://tbdb.awesamarth.dev/openapi.json) (OpenAPI 3.1), the MCP Server Card at
+`/mcp/server-card` (also listed in `/.well-known/ai-catalog.json`), an RFC 9727 API catalog at
+`/.well-known/api-catalog`, `robots.txt` (everyone allowed) and `sitemap.xml`. `GET /` with
+`Accept: text/markdown` returns the llms.txt guide.
+
 ## REST API
 
 Every `{id}` accepts a TBDB id (`893414`) or a key: Open Library (`OL893414W`), Library of Congress
@@ -82,7 +88,7 @@ curl 'https://tbdb.awesamarth.dev/v1/search?mode=vibe&q=hard%20sci-fi%20about%20
 ISBN `source`: `tbdb` (the catalog), `loc` (a Library of Congress record in the catalog), or an
 external source looked up on first request and cached (title, authors, publisher, year, pages, language).
 
-Fair-use rate limits: 1,200 requests/min per IP (20/s), 60/min for vibe search (`X-RateLimit-*` headers).
+Fair-use rate limits: 1,200 requests/min per IP (20/s) for REST and MCP each, and 60/min for vibe search (`mode=vibe` or the MCP `discover_books` tool). `X-RateLimit-*` headers; 429 with `Retry-After` when over.
 
 ## How it works
 
