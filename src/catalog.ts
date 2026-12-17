@@ -80,14 +80,13 @@ export type Page<T> = { results: T[]; total: number | null; limit: number; offse
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+// Covers come from our own cache (src/covers.ts) when it is enabled, else straight from Open Library.
+const COVER_BASE =
+  process.env.COVER_CACHE_DIR && process.env.PUBLIC_URL ? `${process.env.PUBLIC_URL.replace(/\/$/, "")}/covers` : null;
+const coverUrl = (kind: "b" | "a", id: number, size: "S" | "M" | "L") =>
+  COVER_BASE ? `${COVER_BASE}/${kind}/${id}-${size}.jpg` : `https://covers.openlibrary.org/${kind}/id/${id}-${size}.jpg`;
 const coverUrls = (id: number | null, kind: "b" | "a" = "b"): Cover =>
-  id
-    ? {
-        small: `https://covers.openlibrary.org/${kind}/id/${id}-S.jpg`,
-        medium: `https://covers.openlibrary.org/${kind}/id/${id}-M.jpg`,
-        large: `https://covers.openlibrary.org/${kind}/id/${id}-L.jpg`,
-      }
-    : null;
+  id ? { small: coverUrl(kind, id, "S"), medium: coverUrl(kind, id, "M"), large: coverUrl(kind, id, "L") } : null;
 
 const round2 = (n: number | null) => (n == null ? null : Math.round(n * 100) / 100);
 

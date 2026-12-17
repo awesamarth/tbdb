@@ -5,6 +5,7 @@ import { handleMcpRequest } from "./mcp";
 import { SearchUnavailable } from "./search";
 import { landingPage } from "./landing";
 import { discoveryLinks, jsonLd, llmsTxt, mountAgentRoutes } from "./agents";
+import { mountCoverRoutes } from "./covers";
 
 export const app = new Hono();
 
@@ -62,6 +63,13 @@ app.use("/v1/*", async (c, next) => {
   if (limited) return limited;
   await next();
   if (c.req.method === "GET" && c.res.status === 200) c.header("Cache-Control", "public, max-age=3600");
+});
+
+// Cover images: a page of results is ~20 of them, and browsers cache each one for good.
+app.use("/covers/*", async (c, next) => {
+  const limited = limit(c, "covers", RATE_LIMIT);
+  if (limited) return limited;
+  await next();
 });
 
 app.use("/mcp", async (c, next) => {
@@ -219,6 +227,7 @@ app.get("/v1/subjects", async (c) =>
 // llms.txt, OpenAPI, robots/sitemap, API catalog, MCP server card
 const agentOpts = { version: VERSION, repoUrl: REPO_URL, baseUrl: publicBaseUrl, rateLimit: RATE_LIMIT, vibeRateLimit: VIBE_RATE_LIMIT };
 mountAgentRoutes(app, agentOpts);
+mountCoverRoutes(app);
 
 // MCP over Streamable HTTP (stateless)
 app.all("/mcp", (c) => handleMcpRequest(c.req.raw));
