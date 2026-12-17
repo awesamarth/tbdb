@@ -75,7 +75,7 @@ const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
 // Server
 // ---------------------------------------------------------------------------
 export function createMcpServer() {
-  const server = new McpServer({ name: "tbdb", version: "0.1.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "tbdb", version: "0.1.1" }, { instructions: INSTRUCTIONS });
 
   server.registerTool(
     "search_books",
@@ -87,10 +87,10 @@ export function createMcpServer() {
         query: z.string().optional().describe('Free text, e.g. "dune", "harry poter", "le guin earthsea"'),
         subject: z.string().optional().describe('Exact subject/genre, e.g. "Fantasy", "Science fiction". Use browse_subjects to find names.'),
         author: z.string().optional().describe("Author name (partial match)"),
-        year_from: z.number().int().optional(),
-        year_to: z.number().int().optional(),
-        limit: z.number().int().min(1).max(50).default(10),
-        offset: z.number().int().min(0).default(0),
+        year_from: z.number().int().optional().describe("Earliest first-publication year, e.g. 1950"),
+        year_to: z.number().int().optional().describe("Latest first-publication year, e.g. 1999"),
+        limit: z.number().int().min(1).max(50).default(10).describe("Results to return (1-50)"),
+        offset: z.number().int().min(0).default(0).describe("Results to skip, for paging"),
       },
       annotations: READ_ONLY,
     },
@@ -109,9 +109,9 @@ export function createMcpServer() {
       inputSchema: {
         description: z.string().describe("What the reader is in the mood for"),
         subject: z.string().optional().describe('Optional exact subject filter, e.g. "Fantasy"'),
-        year_from: z.number().int().optional(),
-        year_to: z.number().int().optional(),
-        limit: z.number().int().min(1).max(30).default(10),
+        year_from: z.number().int().optional().describe("Earliest first-publication year, e.g. 1950"),
+        year_to: z.number().int().optional().describe("Latest first-publication year, e.g. 1999"),
+        limit: z.number().int().min(1).max(30).default(10).describe("Results to return (1-30)"),
       },
       annotations: READ_ONLY,
     },
@@ -177,8 +177,8 @@ export function createMcpServer() {
       inputSchema: {
         id: z.string().describe("TBDB work id or Open Library work key"),
         language: z.string().optional().describe('ISO 639-2 code, e.g. "eng", "spa", "fre", "ger"'),
-        limit: z.number().int().min(1).max(50).default(15),
-        offset: z.number().int().min(0).default(0),
+        limit: z.number().int().min(1).max(50).default(15).describe("Editions to return (1-50)"),
+        offset: z.number().int().min(0).default(0).describe("Editions to skip, for paging"),
       },
       annotations: READ_ONLY,
     },
@@ -196,7 +196,7 @@ export function createMcpServer() {
       description: "Well-read books similar in meaning to a given book (what readers might enjoy next). At most one more book by the same author, so results reach beyond the series.",
       inputSchema: {
         id: z.string().describe("TBDB work id or Open Library work key"),
-        limit: z.number().int().min(1).max(30).default(10),
+        limit: z.number().int().min(1).max(30).default(10).describe("Results to return (1-30)"),
       },
       annotations: READ_ONLY,
     },
@@ -212,7 +212,10 @@ export function createMcpServer() {
     {
       title: "Search authors",
       description: "Find authors by name (typo-tolerant).",
-      inputSchema: { query: z.string(), limit: z.number().int().min(1).max(25).default(5) },
+      inputSchema: {
+        query: z.string().describe('Author name or part of it, e.g. "le guin", "murakami"; typos are tolerated'),
+        limit: z.number().int().min(1).max(25).default(5).describe("Authors to return (1-25)"),
+      },
       annotations: READ_ONLY,
     },
     async ({ query, limit }) => ok({ results: (await catalog.searchAuthors(query, limit)).map(compactAuthor) }),
@@ -225,7 +228,7 @@ export function createMcpServer() {
       description: "Author bio, dates, links and their most popular books. Accepts an author id, Open Library author key, or a name.",
       inputSchema: {
         id: z.string().describe("TBDB author id, Open Library key (OL79034A) or a name"),
-        works: z.number().int().min(0).max(50).default(10),
+        works: z.number().int().min(0).max(50).default(10).describe("How many of the author's books to include, most-read first (0-50)"),
       },
       annotations: READ_ONLY,
     },
@@ -250,7 +253,10 @@ export function createMcpServer() {
     {
       title: "Browse subjects",
       description: "List subjects/genres in the catalog with book counts, optionally filtered by a substring. Use the exact name with search_books(subject=...).",
-      inputSchema: { query: z.string().optional(), limit: z.number().int().min(1).max(100).default(25) },
+      inputSchema: {
+        query: z.string().optional().describe('Filter subjects by name, e.g. "fantasy"; omit for the most used subjects'),
+        limit: z.number().int().min(1).max(100).default(25).describe("Subjects to return (1-100)"),
+      },
       annotations: READ_ONLY,
     },
     async ({ query, limit }) => ok({ results: await catalog.listSubjects({ q: query, limit }) }),

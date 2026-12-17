@@ -210,6 +210,10 @@ export function serverCard(base: string, o: Opts) {
     title: "TBDB — The Book Database",
     description: "Search 39.7M books by title, ISBN or meaning; editions, authors, similar books. No key.",
     websiteUrl: `${base}/`,
+    icons: [
+      { src: `${base}/icon.png`, mimeType: "image/png", sizes: ["512x512"] },
+      { src: `${base}/icon.svg`, mimeType: "image/svg+xml", sizes: ["any"] },
+    ],
     remotes: [{ type: "streamable-http", url: `${base}/mcp`, supportedProtocolVersions: ["2025-11-25", "2025-06-18", "2025-03-26"] }],
   };
 }
@@ -235,6 +239,10 @@ export const discoveryLinks = [
 ].join(", ");
 
 export function mountAgentRoutes(app: Hono, o: Opts) {
+  // Icon (MCP server card / registry listing, and anyone else who wants one)
+  const pub = new URL("../public/", import.meta.url).pathname;
+  app.get("/icon.svg", () => new Response(Bun.file(pub + "icon.svg"), { headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400" } }));
+  app.get("/icon.png", () => new Response(Bun.file(pub + "icon.png"), { headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" } }));
   const llms = (c: any) => text(llmsTxt(o.baseUrl(c), o), "text/markdown");
   app.get("/llms.txt", llms);
   app.get("/.well-known/llms.txt", llms);
