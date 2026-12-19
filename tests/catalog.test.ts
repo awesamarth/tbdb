@@ -299,6 +299,18 @@ describe.skipIf(!process.env.SEARCH_URL)("semantic search (shoal)", () => {
     expect(body.results.length).toBeGreaterThan(0);
   });
 
+  test("vibe search can include description excerpts for re-ranking", async () => {
+    const q = "/v1/search?mode=vibe&limit=5&q=" + encodeURIComponent("a heist story set in a fantasy city");
+    const plain = (await get(q)).body;
+    expect(plain.results[0].description).toBeUndefined();
+    const { status, body } = await get(q + "&include=description");
+    expect(status).toBe(200);
+    expect(body.results.map((r: any) => r.id)).toEqual(plain.results.map((r: any) => r.id));
+    const withText = body.results.filter((r: any) => typeof r.description === "string");
+    expect(withText.length).toBeGreaterThan(0);
+    for (const r of withText) expect(r.description.length).toBeLessThanOrEqual(601);
+  });
+
   test("vibe search without q is a 400", async () => {
     expect((await get("/v1/search?mode=vibe")).status).toBe(400);
   });

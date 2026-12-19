@@ -422,13 +422,26 @@ export async function getWorkEditions(
   return { results: rows.map(toEdition), total: rows[0] ? Number(rows[0].total) : 0, limit, offset };
 }
 
-async function worksByIds(ids: number[]): Promise<Map<number, any>> {
+async function worksByIds(ids: number[], withDescription = false): Promise<Map<number, any>> {
   if (!ids.length) return new Map();
-  const rows = await sql`select ${WORK_SUMMARY_COLUMNS} from works w where w.id = any(${sql.array(ids, "int8")})`;
+  const rows = withDescription
+    ? await sql`select ${WORK_SUMMARY_COLUMNS}, w.description from works w where w.id = any(${sql.array(ids, "int8")})`
+    : await sql`select ${WORK_SUMMARY_COLUMNS} from works w where w.id = any(${sql.array(ids, "int8")})`;
   return new Map(rows.map((r: any) => [Number(r.id), r]));
 }
 
-export type VibeResult = WorkSummary & { match: number };
+export type VibeResult = WorkSummary & { match: number; description?: string | null };
+
+/** Opening of a description, cut at a word boundary: enough to judge a book, e.g. for reranking. */
+const DESCRIPTION_EXCERPT = 600;
+export function descriptionExcerpt(d: string | null | undefined): string | null {
+  const t = d?.replace(/\s+/g, " ").trim();
+  if (!t) return null;
+  if (t.length <= DESCRIPTION_EXCERPT) return t;
+  const cut = t.slice(0, DESCRIPTION_EXCERPT);
+  const space = cut.lastIndexOf(" ");
+  return (space > DESCRIPTION_EXCERPT * 0.8 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, "") + "…";
+}
 
 /**
  * "Vibe" search: describe what you want to read in plain language.
@@ -437,7 +450,7 @@ export type VibeResult = WorkSummary & { match: number };
  */
 export async function vibeSearch(
   q: string,
-  p: { subject?: string; year_from?: number; year_to?: number; limit?: number; offset?: number } = {},
+  p: { subject?: string; year_from?: number; year_to?: number; limit?: number; offset?: number; descriptions?: boolean } = {},
 ): Promise<Page<VibeResult>> {
   const limit = clamp(p.limit, 1, 50, 20);
   const offset = clamp(p.offset, 0, 150, 0);
@@ -453,7 +466,7 @@ export async function vibeSearch(
     year_from: p.year_from,
     year_to: p.year_to,
   });
-  const rows = await worksByIds(hits.map((h) => h.id));
+  const rows = await worksByIds(hits.map((h) => h.id), p.descriptions);
   const lowValue = new RegExp(LOW_VALUE_TITLE.replace("\\M", "\\b"), "i");
   const ranked = hits
     .filter((h) => rows.has(h.id))
@@ -468,6 +481,7 @@ export async function vibeSearch(
     results: ranked.slice(offset, offset + limit).map(({ r, similarity }) => ({
       ...toWorkSummary(r),
       match: Math.round(similarity * 1000) / 1000,
+      ...(p.descriptions ? { description: descriptionExcerpt(r.description) } : {}),
     })),
     total: null,
     limit,

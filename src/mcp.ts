@@ -111,14 +111,24 @@ export function createMcpServer() {
         subject: z.string().optional().describe('Optional exact subject filter, e.g. "Fantasy"'),
         year_from: z.number().int().optional().describe("Earliest first-publication year, e.g. 1950"),
         year_to: z.number().int().optional().describe("Latest first-publication year, e.g. 1999"),
-        limit: z.number().int().min(1).max(30).default(10).describe("Results to return (1-30)"),
+        limit: z.number().int().min(1).max(50).default(10).describe("Results to return (1-50)"),
+        include_descriptions: z
+          .boolean()
+          .default(false)
+          .describe("Add the opening of each book's description (up to ~600 characters). Useful to judge or re-rank a larger candidate list; costs more tokens"),
       },
       annotations: READ_ONLY,
     },
-    async ({ description, ...rest }) => {
+    async ({ description, include_descriptions, ...rest }) => {
       try {
-        const page = await catalog.vibeSearch(description, rest);
-        return ok({ results: page.results.map((w) => ({ ...compactWork(w), match: w.match })) });
+        const page = await catalog.vibeSearch(description, { ...rest, descriptions: include_descriptions });
+        return ok({
+          results: page.results.map((w) => ({
+            ...compactWork(w),
+            match: w.match,
+            ...(include_descriptions ? { description: w.description ?? null } : {}),
+          })),
+        });
       } catch (err) {
         if (err instanceof SearchUnavailable) return fail("Semantic search is temporarily unavailable. Use search_books instead.");
         throw err;

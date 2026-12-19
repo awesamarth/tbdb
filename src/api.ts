@@ -158,6 +158,7 @@ app.get("/v1/search", async (c) => {
         year_to: int(q.year_to),
         limit: int(q.limit),
         offset: int(q.offset),
+        descriptions: (q.include ?? "").split(",").map((s) => s.trim()).includes("description"),
       }),
     );
   }

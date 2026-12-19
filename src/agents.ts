@@ -44,7 +44,7 @@ Tools: \`search_books\`, \`discover_books\` (vibe search), \`get_book\`, \`looku
 ## REST endpoints
 
 - \`GET /v1/search?q=&subject=&author=&year_from=&year_to=&limit=&offset=\`: ranked, typo-tolerant keyword search over titles, other-language titles and author names. No \`q\` = browse by popularity. limit 1–100 (default 20). Returns \`{results, total, limit, offset}\`.
-- \`GET /v1/search?mode=vibe&q=&subject=&year_from=&year_to=&limit=&offset=\`: search by meaning ("cozy fantasy with found family", "like The Martian but funnier"). limit 1–50 (default 20), offset up to 150. Each result has \`match\`: cosine similarity, usually 0.55–0.85. Compare it within one query (rank, gaps); it is not a calibrated confidence, so a fixed threshold across queries is not meaningful.
+- \`GET /v1/search?mode=vibe&q=&subject=&year_from=&year_to=&limit=&offset=\`: search by meaning ("cozy fantasy with found family", "like The Martian but funnier"). limit 1–50 (default 20), offset up to 150. Each result has \`match\`: cosine similarity, usually 0.55–0.85. Compare it within one query (rank, gaps); it is not a calibrated confidence, so a fixed threshold across queries is not meaningful. Add \`include=description\` to get the opening of each book's description (up to ~600 characters), e.g. to re-rank the list with your own model or reranker; the MCP tool has \`include_descriptions\`.
 - \`GET /v1/works/{id}\`: one book: title, subtitle, authors, first_publish_year, description, series, awards, subjects, characters (subject_people), places, cover, rating, reading_log, alt_titles (titles in other languages).
 - \`GET /v1/works/{id}/editions?language=eng&limit=&offset=\`: editions of a book, limit 1–100. \`language\` is a MARC code (eng, spa, fre, ger, jpn...).
 - \`GET /v1/works/{id}/similar?limit=\`: similar books: well-read books close in meaning, at most one more by the same author, limit 1–50 (default 10).
@@ -120,10 +120,11 @@ export function openapi(base: string, o: Opts) {
     servers: [{ url: base }],
     paths: {
       "/v1/search": op("searchBooks", "Search books (keyword or vibe)",
-        "Keyword mode (default): ranked, typo-tolerant search over titles, other-language titles and author names; without `q` browses by popularity. Vibe mode (`mode=vibe`): search by meaning from a description; `q` required, limit up to 50, offset up to 150, results carry `match` (0–1).",
+        "Keyword mode (default): ranked, typo-tolerant search over titles, other-language titles and author names; without `q` browses by popularity. Vibe mode (`mode=vibe`): search by meaning from a description; `q` required, limit up to 50, offset up to 150, results carry `match` (0–1); `include=description` adds the opening of each description (up to ~600 characters), for re-ranking with your own model.",
         [q("q", "Query: title/author words, or a description in vibe mode"), q("mode", "`vibe` for search by meaning", { type: "string", enum: ["vibe"] }),
          q("subject", "Subject / genre name (see /v1/subjects), case-insensitive"), q("author", "Author name (keyword mode)"),
          q("year_from", "Earliest first-publication year", { type: "integer" }), q("year_to", "Latest first-publication year", { type: "integer" }),
+         q("include", "Vibe mode: `description` adds the opening of each book's description", { type: "string", enum: ["description"] }),
          limitP(100, 20), offsetP],
         list("WorkSummary", true)),
       "/v1/works/{id}": op("getBook", "Get a book (work)", "Full record: description, authors, series, awards, subjects, characters, places, ratings, other-language titles.", [idParam("work")], ref("Work")),
@@ -154,6 +155,7 @@ export function openapi(base: string, o: Opts) {
             edition_count: { type: "integer" }, popularity: { type: "integer", description: "Open Library reading activity" },
             series: { type: "array", items: { type: "string" } }, subjects: { type: "array", items: { type: "string" } },
             match: { type: "number", description: "Vibe search and similar books only: cosine similarity (usually 0.55–0.85). Relative within one query, not a calibrated confidence" },
+            description: { type: ["string", "null"], description: "Vibe search with `include=description` only: the opening of the description (up to ~600 characters)" },
           },
         },
         Work: {

@@ -70,7 +70,7 @@ resolving through redirects.
 | Endpoint | |
 |---|---|
 | `GET /v1/search?q=&subject=&author=&year_from=&year_to=&limit=&offset=` | Ranked, typo-tolerant search over titles and authors. No `q` = browse by popularity |
-| `GET /v1/search?mode=vibe&q=` | Semantic search by meaning (same filters) |
+| `GET /v1/search?mode=vibe&q=` | Semantic search by meaning (same filters). `include=description` adds the opening of each description, to re-rank the results with your own model |
 | `GET /v1/works/{id}` | Book (work): description, authors, series, awards, subjects, characters, places, ratings |
 | `GET /v1/works/{id}/editions?language=eng` | Editions of a book |
 | `GET /v1/works/{id}/similar` | Similar books |
