@@ -212,6 +212,7 @@ export function serverCard(base: string, o: Opts) {
     title: "TBDB — The Book Database",
     description: "Search 39.7M books by title, ISBN or meaning; editions, authors, similar books. No key.",
     websiteUrl: `${base}/`,
+    ...(o.repoUrl?.startsWith("https://github.com/") ? { repository: { url: o.repoUrl, source: "github" } } : {}),
     icons: [
       { src: `${base}/icon.png`, mimeType: "image/png", sizes: ["512x512"] },
       { src: `${base}/icon.svg`, mimeType: "image/svg+xml", sizes: ["any"] },
