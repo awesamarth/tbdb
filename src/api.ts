@@ -19,7 +19,7 @@ function publicBaseUrl(c: Context) {
   return `${proto}://${c.req.header("host") ?? url.host}`;
 }
 
-const VERSION = "0.1.1";
+const VERSION = "0.1.2";
 
 // ---------------------------------------------------------------------------
 // Middleware

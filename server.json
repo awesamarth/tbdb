@@ -3,8 +3,13 @@
   "name": "dev.awesamarth/tbdb",
   "title": "TBDB — The Book Database",
   "description": "Search 39.7M books by title, ISBN or meaning; editions, authors, similar books. No key.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "websiteUrl": "https://tbdb.awesamarth.dev/",
+  "repository": {
+    "url": "https://github.com/awesamarth/tbdb",
+    "source": "github",
+    "id": "1500749244"
+  },
   "icons": [
     {
       "src": "https://tbdb.awesamarth.dev/icon.png",

@@ -75,7 +75,7 @@ const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
 // Server
 // ---------------------------------------------------------------------------
 export function createMcpServer() {
-  const server = new McpServer({ name: "tbdb", version: "0.1.1" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "tbdb", version: "0.1.2" }, { instructions: INSTRUCTIONS });
 
   server.registerTool(
     "search_books",
