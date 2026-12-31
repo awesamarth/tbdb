@@ -444,7 +444,7 @@ export function descriptionExcerpt(d: string | null | undefined): string | null 
 }
 
 /**
- * "Vibe" search: describe what you want to read in plain language.
+ * Semantic search (mode=semantic; formerly "vibe"): describe what you want to read in plain language.
  * Nearest neighbours by meaning (embeddings computed by the search backend), with a
  * light popularity prior so well-loved books win near-ties, and summaries demoted.
  */

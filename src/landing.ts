@@ -165,7 +165,7 @@ export function landingPage({ baseUrl, stats, repoUrl }: { baseUrl: string; stat
   <section class="panel search" aria-label="Search">
     <div class="tabs" role="group" aria-label="Search mode">
       <button type="button" data-mode="keyword" aria-pressed="true">Title, author or ISBN</button>
-      <button type="button" data-mode="vibe" aria-pressed="false">Vibe</button>
+      <button type="button" data-mode="semantic" aria-pressed="false">Semantic search</button>
     </div>
     <form id="f">
       <input id="q" type="search" autocomplete="off" spellcheck="false" aria-label="Search books">
@@ -179,7 +179,7 @@ export function landingPage({ baseUrl, stats, repoUrl }: { baseUrl: string; stat
   <section class="block" id="mcp">
     <p class="label">MCP</p>
     <h2>Connect an AI agent</h2>
-    <p class="lead">The MCP server exposes search, ISBN lookup, editions, authors, similar books and vibe search as tools. Endpoint: <code>${mcpUrl}</code></p>
+    <p class="lead">The MCP server exposes search, ISBN lookup, editions, authors, similar books and semantic search as tools. Endpoint: <code>${mcpUrl}</code></p>
     <div class="cols">
       <div class="panel snippet">
         <h3>Claude Code</h3>
@@ -207,12 +207,12 @@ export function landingPage({ baseUrl, stats, repoUrl }: { baseUrl: string; stat
     <p class="lead">No key required. Every <code>{id}</code> accepts a TBDB id such as <code>893414</code> or an Open Library key such as <code>OL893414W</code>. IDs don't change between data updates.</p>
     <div class="copy-row"><pre><code>curl '${base}/v1/search?q=project+hail+mary'
 curl '${base}/v1/isbn/9780441172719'
-curl '${base}/v1/search?mode=vibe&amp;q=cozy+fantasy+with+found+family'</code></pre><button class="copy" type="button">Copy</button></div>
+curl '${base}/v1/search?mode=semantic&amp;q=cozy+fantasy+with+found+family'</code></pre><button class="copy" type="button">Copy</button></div>
     <table>
       <thead><tr><th>Endpoint</th><th>Returns</th></tr></thead>
       <tbody>
         <tr><td><span>GET</span>/v1/search?q=</td><td>Books matching a title or author, typos included. Filter with <code>subject</code>, <code>author</code>, <code>year_from</code>, <code>year_to</code>.</td></tr>
-        <tr><td><span>GET</span>/v1/search?mode=vibe&amp;q=</td><td>Books matching a description, ranked by meaning.</td></tr>
+        <tr><td><span>GET</span>/v1/search?mode=semantic&amp;q=</td><td>Books matching a description, ranked by meaning.</td></tr>
         <tr><td><span>GET</span>/v1/isbn/{isbn}</td><td>The edition for an ISBN-10 or ISBN-13, and its book.</td></tr>
         <tr><td><span>GET</span>/v1/works/{id}</td><td>Description, authors, series, awards, subjects, characters, places and ratings.</td></tr>
         <tr><td><span>GET</span>/v1/works/{id}/editions</td><td>Editions with ISBNs, publishers, formats and languages.</td></tr>
@@ -221,7 +221,7 @@ curl '${base}/v1/search?mode=vibe&amp;q=cozy+fantasy+with+found+family'</code></
         <tr><td><span>GET</span>/v1/subjects?q=</td><td>Subjects and genres with book counts.</td></tr>
       </tbody>
     </table>
-    <p class="note">Rate limits: 1,200 requests per minute per IP (20 a second), 60 per minute for vibe search. Building something bigger? <a href="https://x.com/awesamarth_">Get in touch</a>.</p>
+    <p class="note">Rate limits: 1,200 requests per minute per IP (20 a second), 60 per minute for semantic search. Building something bigger? <a href="https://x.com/awesamarth_">Get in touch</a>.</p>
   </section>
 
   <section class="block" id="about">
@@ -245,7 +245,7 @@ curl '${base}/v1/search?mode=vibe&amp;q=cozy+fantasy+with+found+family'</code></
 <footer>
   <div class="wrap">
     <span>Data from <a href="https://openlibrary.org">Open Library</a> (CC0) and the <a href="https://www.loc.gov">Library of Congress</a>. Covers from the Open Library Covers API.</span>
-    <span>Vibe search runs on <a href="https://huggingface.co/BAAI/bge-small-en-v1.5">bge-small</a> embeddings.</span>
+    <span>Semantic search runs on <a href="https://huggingface.co/BAAI/bge-small-en-v1.5">bge-small</a> embeddings.</span>
     <span>For agents: <a href="/llms.txt">llms.txt</a> · <a href="/openapi.json">OpenAPI</a> · <a href="/mcp/server-card">MCP server card</a></span>
   </div>
 </footer>
@@ -256,7 +256,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const MODES = {
   keyword: { placeholder: "Search by title, author or ISBN", examples: ["harry poter", "project hail mary", "9780441172719", "ursula le guin"] },
-  vibe: { placeholder: "Describe the book you want to read", examples: ["cozy fantasy with found family", "hard sci-fi about first contact", "funny nonfiction about science", "a heist crew in a fantasy city"] },
+  semantic: { placeholder: "Describe the book you want to read", examples: ["cozy fantasy with found family", "hard sci-fi about first contact", "funny nonfiction about science", "a heist crew in a fantasy city"] },
 };
 let mode = "keyword";
 
@@ -285,8 +285,8 @@ async function run(q) {
   $("q").value = q;
   const path = mode === "keyword" && isIsbn(q)
     ? "/v1/isbn/" + encodeURIComponent(q.replace(/[^0-9Xx]/g, ""))
-    : "/v1/search?" + new URLSearchParams(mode === "vibe" ? { mode: "vibe", q, limit: "12" } : { q, limit: "12" });
-  history.replaceState(null, "", "?" + new URLSearchParams(mode === "vibe" ? { mode, q } : { q }));
+    : "/v1/search?" + new URLSearchParams(mode === "semantic" ? { mode: "semantic", q, limit: "12" } : { q, limit: "12" });
+  history.replaceState(null, "", "?" + new URLSearchParams(mode === "semantic" ? { mode, q } : { q }));
   $("count").textContent = "Searching";
   $("req").textContent = "GET " + decodeURIComponent(path);
   $("req").href = BASE + path;
@@ -312,7 +312,7 @@ document.querySelectorAll(".copy").forEach((b) => b.addEventListener("click", as
   b.textContent = "Copied"; setTimeout(() => (b.textContent = "Copy"), 1200);
 }));
 const initial = new URLSearchParams(location.search);
-setMode(initial.get("mode") === "vibe" ? "vibe" : "keyword");
+setMode(["semantic", "vibe"].includes(initial.get("mode") ?? "") ? "semantic" : "keyword"); // ?mode=vibe: old links
 if (initial.get("q")) run(initial.get("q"));
 </script>
 </body>

@@ -103,7 +103,7 @@ export function createMcpServer() {
   server.registerTool(
     "discover_books",
     {
-      title: "Discover books by vibe",
+      title: "Semantic search: discover books by description",
       description:
         'Semantic search: describe what you want to read in plain language and get books that match the meaning, not just the words. E.g. "cozy fantasy with found family and low stakes", "hard sci-fi about first contact", "a slow-burn historical romance set in Regency England". Results include a match score (0-1).',
       inputSchema: {

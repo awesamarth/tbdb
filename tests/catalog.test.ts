@@ -213,7 +213,7 @@ describe("agent discovery", () => {
     const llms = await app.request("/llms.txt");
     expect(llms.headers.get("content-type")).toContain("text/markdown");
     const md = await llms.text();
-    for (const s of ["/mcp", "/v1/search", "mode=vibe", "/openapi.json", "requests/minute"]) expect(md).toContain(s);
+    for (const s of ["/mcp", "/v1/search", "mode=semantic", "/openapi.json", "requests/minute"]) expect(md).toContain(s);
 
     const spec = (await get("/openapi.json")).body;
     expect(spec.openapi).toBe("3.1.0");
@@ -309,6 +309,15 @@ describe.skipIf(!process.env.SEARCH_URL)("semantic search (shoal)", () => {
     const withText = body.results.filter((r: any) => typeof r.description === "string");
     expect(withText.length).toBeGreaterThan(0);
     for (const r of withText) expect(r.description.length).toBeLessThanOrEqual(601);
+  });
+
+  test("mode=semantic is the documented name and matches mode=vibe", async () => {
+    const q = "&limit=5&q=" + encodeURIComponent("a heist story set in a fantasy city");
+    const a = await get("/v1/search?mode=semantic" + q);
+    const b = await get("/v1/search?mode=vibe" + q);
+    expect(a.status).toBe(200);
+    expect(a.body.results.map((r: any) => r.id)).toEqual(b.body.results.map((r: any) => r.id));
+    expect((await get("/v1/search?mode=semantic")).status).toBe(400);
   });
 
   test("vibe search without q is a 400", async () => {

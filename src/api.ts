@@ -28,8 +28,10 @@ app.use("*", cors({ origin: "*", exposeHeaders: ["X-RateLimit-Limit", "X-RateLim
 
 /** Fixed-window, per-IP rate limits. In-memory: good enough for a single instance. */
 const RATE_LIMIT = Number(process.env.RATE_LIMIT_PER_MIN ?? 1200);
-// Vibe search embeds the query on the server's CPU, so it gets its own, tighter budget.
+// Semantic search (mode=semantic, or the older mode=vibe) embeds the query on the server's CPU, so it gets its own, tighter budget.
 const VIBE_RATE_LIMIT = Number(process.env.VIBE_RATE_LIMIT_PER_MIN ?? 60);
+/** `semantic` is the documented name; `vibe` is the original one and keeps working. */
+const isSemanticMode = (m: string | undefined) => m === "semantic" || m === "vibe";
 const windows = new Map<string, { start: number; count: number }>();
 setInterval(() => {
   const cutoff = Date.now() - 60_000;
@@ -59,7 +61,7 @@ function limit(c: Context, bucket: string, max: number) {
 app.use("/v1/*", async (c, next) => {
   const limited =
     limit(c, "api", RATE_LIMIT) ??
-    (c.req.path === "/v1/search" && c.req.query("mode") === "vibe" ? limit(c, "vibe", VIBE_RATE_LIMIT) : null);
+    (c.req.path === "/v1/search" && isSemanticMode(c.req.query("mode")) ? limit(c, "vibe", VIBE_RATE_LIMIT) : null);
   if (limited) return limited;
   await next();
   if (c.req.method === "GET" && c.res.status === 200) c.header("Cache-Control", "public, max-age=3600");
@@ -78,7 +80,7 @@ app.use("/mcp", async (c, next) => {
   await next();
 });
 
-/** Whether an MCP request calls discover_books (vibe search), which shares the vibe budget. */
+/** Whether an MCP request calls discover_books (semantic search), which shares the semantic-search budget. */
 async function callsVibeTool(c: Context) {
   if (c.req.method !== "POST") return false;
   try {
@@ -126,7 +128,7 @@ app.get("/", async (c) => {
     stats: await catalog.stats(),
     endpoints: {
       search: "/v1/search?q=dune",
-      vibe_search: "/v1/search?mode=vibe&q=cozy fantasy with found family",
+      semantic_search: "/v1/search?mode=semantic&q=cozy fantasy with found family",
       work: "/v1/works/{id}",
       work_editions: "/v1/works/{id}/editions",
       similar: "/v1/works/{id}/similar",
@@ -149,8 +151,8 @@ app.get("/v1/stats", async (c) => c.json(await catalog.stats()));
 
 app.get("/v1/search", async (c) => {
   const q = c.req.query();
-  if (q.mode === "vibe") {
-    if (!q.q?.trim()) return error(c, 400, "missing_query", 'mode=vibe needs ?q=, e.g. "cozy fantasy with found family"');
+  if (isSemanticMode(q.mode)) {
+    if (!q.q?.trim()) return error(c, 400, "missing_query", 'mode=semantic needs ?q=, e.g. "cozy fantasy with found family"');
     return c.json(
       await catalog.vibeSearch(q.q, {
         subject: q.subject,

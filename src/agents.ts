@@ -17,15 +17,15 @@ const text = (body: string, type: string) =>
 export function llmsTxt(base: string, o: Opts) {
   return `# TBDB — The Book Database
 
-> Free, open book API and MCP server: 39.7M books (works), 57.5M editions, 14.2M authors and 35M ISBNs from the full Open Library catalog (cleaned and deduplicated) plus Library of Congress records for new books. Keyword search, ISBN lookup, editions, authors, similar books and "vibe" search by meaning. No API key, no sign-up.
+> Free, open book API and MCP server: 39.7M books (works), 57.5M editions, 14.2M authors and 35M ISBNs from the full Open Library catalog (cleaned and deduplicated) plus Library of Congress records for new books. Keyword search, ISBN lookup, editions, authors, similar books and semantic search by meaning. No API key, no sign-up.
 
 Base URL: ${base}/
 
 ## Key facts
 
 - Auth: none. Every endpoint is a plain GET returning JSON. CORS is open (\`*\`).
-- Rate limits: ${o.rateLimit} requests/minute per IP (REST and MCP), and ${o.vibeRateLimit}/minute for vibe search (\`mode=vibe\` or the \`discover_books\` tool). Over the limit: HTTP 429 with \`Retry-After\`. Headers: \`X-RateLimit-Limit\`, \`X-RateLimit-Remaining\`.
-- Errors: \`{"error": {"code": "...", "message": "..."}}\` with 400 (bad input), 404 (unknown id), 429, 500, 503 (vibe search backend down).
+- Rate limits: ${o.rateLimit} requests/minute per IP (REST and MCP), and ${o.vibeRateLimit}/minute for semantic search (\`mode=semantic\` or the \`discover_books\` tool). Over the limit: HTTP 429 with \`Retry-After\`. Headers: \`X-RateLimit-Limit\`, \`X-RateLimit-Remaining\`.
+- Errors: \`{"error": {"code": "...", "message": "..."}}\` with 400 (bad input), 404 (unknown id), 429, 500, 503 (semantic search backend down).
 - A "work" is the book (Dune); an "edition" is one printing (with ISBNs, publisher, pages, language).
 - Ids: every \`{id}\` accepts a TBDB numeric id (\`893414\`) or a key: Open Library (\`OL893414W\` works, \`OL7353617M\` editions, \`OL79034A\` authors), Library of Congress (\`LC2026938716W\`) or TBDB (\`TB1000000001W\`). Ids are stable; merged duplicates resolve to the canonical work.
 - Ratings, reading counts and \`popularity\` come from Open Library readers: a rough signal, not Goodreads ratings.
@@ -39,12 +39,12 @@ Streamable HTTP at \`${base}/mcp\` (stateless, no auth).
 - Claude.ai / Claude Desktop: Settings → Connectors → Add custom connector → \`${base}/mcp\`
 - Other clients: \`{"mcpServers": {"tbdb": {"url": "${base}/mcp"}}}\`
 
-Tools: \`search_books\`, \`discover_books\` (vibe search), \`get_book\`, \`lookup_isbn\`, \`get_book_editions\`, \`similar_books\`, \`search_authors\`, \`get_author\`, \`browse_subjects\`.
+Tools: \`search_books\`, \`discover_books\` (semantic search), \`get_book\`, \`lookup_isbn\`, \`get_book_editions\`, \`similar_books\`, \`search_authors\`, \`get_author\`, \`browse_subjects\`.
 
 ## REST endpoints
 
 - \`GET /v1/search?q=&subject=&author=&year_from=&year_to=&limit=&offset=\`: ranked, typo-tolerant keyword search over titles, other-language titles and author names. No \`q\` = browse by popularity. limit 1–100 (default 20). Returns \`{results, total, limit, offset}\`.
-- \`GET /v1/search?mode=vibe&q=&subject=&year_from=&year_to=&limit=&offset=\`: search by meaning ("cozy fantasy with found family", "like The Martian but funnier"). limit 1–50 (default 20), offset up to 150. Each result has \`match\`: cosine similarity, usually 0.55–0.85. Compare it within one query (rank, gaps); it is not a calibrated confidence, so a fixed threshold across queries is not meaningful. Add \`include=description\` to get the opening of each book's description (up to ~600 characters), e.g. to re-rank the list with your own model or reranker; the MCP tool has \`include_descriptions\`.
+- \`GET /v1/search?mode=semantic&q=&subject=&year_from=&year_to=&limit=&offset=\`: search by meaning ("cozy fantasy with found family", "like The Martian but funnier"). limit 1–50 (default 20), offset up to 150. Each result has \`match\`: cosine similarity, usually 0.55–0.85. Compare it within one query (rank, gaps); it is not a calibrated confidence, so a fixed threshold across queries is not meaningful. Add \`include=description\` to get the opening of each book's description (up to ~600 characters), e.g. to re-rank the list with your own model or reranker; the MCP tool has \`include_descriptions\`.
 - \`GET /v1/works/{id}\`: one book: title, subtitle, authors, first_publish_year, description, series, awards, subjects, characters (subject_people), places, cover, rating, reading_log, alt_titles (titles in other languages).
 - \`GET /v1/works/{id}/editions?language=eng&limit=&offset=\`: editions of a book, limit 1–100. \`language\` is a MARC code (eng, spa, fre, ger, jpn...).
 - \`GET /v1/works/{id}/similar?limit=\`: similar books: well-read books close in meaning, at most one more by the same author, limit 1–50 (default 10).
@@ -60,7 +60,7 @@ Tools: \`search_books\`, \`discover_books\` (vibe search), \`get_book\`, \`looku
 
 \`\`\`sh
 curl '${base}/v1/search?q=harry%20poter&limit=3'
-curl '${base}/v1/search?mode=vibe&q=hard%20sci-fi%20about%20first%20contact&limit=5'
+curl '${base}/v1/search?mode=semantic&q=hard%20sci-fi%20about%20first%20contact&limit=5'
 curl '${base}/v1/search?q=kafka%20on%20the%20shore'    # finds 海辺のカフカ
 curl  ${base}/v1/isbn/0441172717
 curl '${base}/v1/works/OL893414W/similar?limit=5'
@@ -113,18 +113,18 @@ export function openapi(base: string, o: Opts) {
       title: "TBDB — The Book Database",
       version: o.version,
       description:
-        `Free, open book API: 39.7M books, 57.5M editions, 14.2M authors and 35M ISBNs (Open Library, cleaned, plus Library of Congress). No API key. Rate limits: ${o.rateLimit} requests/minute per IP, ${o.vibeRateLimit}/minute for vibe search. Also an MCP server at ${base}/mcp. Agent guide: ${base}/llms.txt`,
+        `Free, open book API: 39.7M books, 57.5M editions, 14.2M authors and 35M ISBNs (Open Library, cleaned, plus Library of Congress). No API key. Rate limits: ${o.rateLimit} requests/minute per IP, ${o.vibeRateLimit}/minute for semantic search. Also an MCP server at ${base}/mcp. Agent guide: ${base}/llms.txt`,
       license: { name: "CC0-1.0 (Open Library data); Library of Congress records are public domain", identifier: "CC0-1.0" },
     },
     security: [], // no auth: every endpoint is public
     servers: [{ url: base }],
     paths: {
-      "/v1/search": op("searchBooks", "Search books (keyword or vibe)",
-        "Keyword mode (default): ranked, typo-tolerant search over titles, other-language titles and author names; without `q` browses by popularity. Vibe mode (`mode=vibe`): search by meaning from a description; `q` required, limit up to 50, offset up to 150, results carry `match` (0–1); `include=description` adds the opening of each description (up to ~600 characters), for re-ranking with your own model.",
-        [q("q", "Query: title/author words, or a description in vibe mode"), q("mode", "`vibe` for search by meaning", { type: "string", enum: ["vibe"] }),
+      "/v1/search": op("searchBooks", "Search books (keyword or semantic)",
+        "Keyword mode (default): ranked, typo-tolerant search over titles, other-language titles and author names; without `q` browses by popularity. Semantic mode (`mode=semantic`; `mode=vibe` is an alias): search by meaning from a description; `q` required, limit up to 50, offset up to 150, results carry `match` (0–1); `include=description` adds the opening of each description (up to ~600 characters), for re-ranking with your own model.",
+        [q("q", "Query: title/author words, or a description in semantic mode"), q("mode", "`semantic` for search by meaning (`vibe` is an older alias)", { type: "string", enum: ["semantic", "vibe"] }),
          q("subject", "Subject / genre name (see /v1/subjects), case-insensitive"), q("author", "Author name (keyword mode)"),
          q("year_from", "Earliest first-publication year", { type: "integer" }), q("year_to", "Latest first-publication year", { type: "integer" }),
-         q("include", "Vibe mode: `description` adds the opening of each book's description", { type: "string", enum: ["description"] }),
+         q("include", "Semantic mode: `description` adds the opening of each book's description", { type: "string", enum: ["description"] }),
          limitP(100, 20), offsetP],
         list("WorkSummary", true)),
       "/v1/works/{id}": op("getBook", "Get a book (work)", "Full record: description, authors, series, awards, subjects, characters, places, ratings, other-language titles.", [idParam("work")], ref("Work")),
@@ -154,8 +154,8 @@ export function openapi(base: string, o: Opts) {
             rating: { type: ["object", "null"], properties: { average: { type: "number" }, count: { type: "integer" } } },
             edition_count: { type: "integer" }, popularity: { type: "integer", description: "Open Library reading activity" },
             series: { type: "array", items: { type: "string" } }, subjects: { type: "array", items: { type: "string" } },
-            match: { type: "number", description: "Vibe search and similar books only: cosine similarity (usually 0.55–0.85). Relative within one query, not a calibrated confidence" },
-            description: { type: ["string", "null"], description: "Vibe search with `include=description` only: the opening of the description (up to ~600 characters)" },
+            match: { type: "number", description: "Semantic search and similar books only: cosine similarity (usually 0.55–0.85). Relative within one query, not a calibrated confidence" },
+            description: { type: ["string", "null"], description: "Semantic search with `include=description` only: the opening of the description (up to ~600 characters)" },
           },
         },
         Work: {
@@ -226,7 +226,7 @@ export function jsonLd(base: string) {
     "@context": "https://schema.org",
     "@type": "WebAPI",
     name: "TBDB — The Book Database",
-    description: "Free, open book API and MCP server: 39.7M books, 57.5M editions and 35M ISBNs. Keyword, ISBN and vibe search. No API key.",
+    description: "Free, open book API and MCP server: 39.7M books, 57.5M editions and 35M ISBNs. Keyword, ISBN and semantic search. No API key.",
     url: `${base}/`,
     documentation: `${base}/llms.txt`,
     isAccessibleForFree: true,

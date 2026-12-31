@@ -3,7 +3,7 @@
 **The open book API Goodreads never gave you.** IMDb for books, but free and open source.
 
 A clean book catalog with a REST API and an MCP server, so your app or your AI agent can look
-up any book: keyword search, ISBN lookup, editions, authors, similar books, and "vibe" search
+up any book: keyword search, ISBN lookup, editions, authors, similar books, and semantic search
 ("cozy fantasy with found family"). No API key, no sign-up.
 
 Goodreads shut its API in 2020 and never had an MCP server. TBDB is the open data layer for
@@ -21,7 +21,7 @@ catalog (CC0), cleaned and deduplicated, plus new books from the Library of Cong
 | Authors | 14.2M |
 | ISBNs | 35.0M |
 
-Every book is searchable, not just popular ones. Vibe search and similar books cover the 13.5M
+Every book is searchable, not just popular ones. Semantic search and similar books cover the 13.5M
 books with a description, subjects or readers.
 
 **Cleaning, measured:** duplicate works and authors are merged only on agreeing evidence (title,
@@ -34,7 +34,7 @@ for books published since 2025, about 72% vs 52%.
 
 ## MCP
 
-Tools: `search_books`, `discover_books` (vibe search), `get_book`, `lookup_isbn`,
+Tools: `search_books`, `discover_books` (semantic search), `get_book`, `lookup_isbn`,
 `get_book_editions`, `similar_books`, `search_authors`, `get_author`, `browse_subjects`.
 
 ```sh
@@ -70,7 +70,7 @@ resolving through redirects.
 | Endpoint | |
 |---|---|
 | `GET /v1/search?q=&subject=&author=&year_from=&year_to=&limit=&offset=` | Ranked, typo-tolerant search over titles and authors. No `q` = browse by popularity |
-| `GET /v1/search?mode=vibe&q=` | Semantic search by meaning (same filters). `include=description` adds the opening of each description, to re-rank the results with your own model |
+| `GET /v1/search?mode=semantic&q=` | Semantic search by meaning (same filters; `mode=vibe` also works). `include=description` adds the opening of each description, to re-rank the results with your own model |
 | `GET /v1/works/{id}` | Book (work): description, authors, series, awards, subjects, characters, places, ratings |
 | `GET /v1/works/{id}/editions?language=eng` | Editions of a book |
 | `GET /v1/works/{id}/similar` | Similar books |
@@ -84,13 +84,13 @@ resolving through redirects.
 ```sh
 curl 'https://tbdb.awesamarth.dev/v1/search?q=harry%20poter&limit=3'
 curl  https://tbdb.awesamarth.dev/v1/isbn/0441172717
-curl 'https://tbdb.awesamarth.dev/v1/search?mode=vibe&q=hard%20sci-fi%20about%20first%20contact'
+curl 'https://tbdb.awesamarth.dev/v1/search?mode=semantic&q=hard%20sci-fi%20about%20first%20contact'
 ```
 
 ISBN `source`: `tbdb` (the catalog), `loc` (a Library of Congress record in the catalog), or an
 external source looked up on first request and cached (title, authors, publisher, year, pages, language).
 
-Fair-use rate limits: 1,200 requests/min per IP (20/s) for REST and MCP each, and 60/min for vibe search (`mode=vibe` or the MCP `discover_books` tool). `X-RateLimit-*` headers; 429 with `Retry-After` when over.
+Fair-use rate limits: 1,200 requests/min per IP (20/s) for REST and MCP each, and 60/min for semantic search (`mode=semantic` or the MCP `discover_books` tool). `X-RateLimit-*` headers; 429 with `Retry-After` when over.
 
 ## How it works
 
@@ -103,11 +103,11 @@ Fair-use rate limits: 1,200 requests/min per IP (20/s) for REST and MCP each, an
 - **Keyword search:** Postgres full-text search over titles, other titles and author aliases, a
   compact ranking table for the most-read books (`db/search-hot.sql`), `pg_trgm` for typos, and
   always the full catalog for anything else.
-- **Vibe search and similar books:** shoal, a turbopuffer-compatible
+- **Semantic search and similar books:** shoal, a turbopuffer-compatible
   engine, via the official `@turbopuffer/turbopuffer` SDK (`SEARCH_URL`; turbopuffer cloud works
-  too). 13.5M bge-small-en-v1.5 vectors with 1-bit IVF codes and f16 storage (13 GB). Vibe search
+  too). 13.5M bge-small-en-v1.5 vectors with 1-bit IVF codes and f16 storage (13 GB). Semantic search
   merges the nearest across the catalog with the nearest well-read books; similar books draws from
-  the well-read books. If the backend is down, everything except vibe search keeps working.
+  the well-read books. If the backend is down, everything except semantic search keeps working.
 - **API + MCP:** Bun + Hono; MCP over Streamable HTTP at `/mcp` and over stdio.
 
 ## Development
@@ -148,5 +148,5 @@ rough signal, not Goodreads ratings.
 ## Known data issues
 
 - Some first-publication years are still a later edition's (e.g. *The Lord of the Rings*)
-- Vibe search uses a small embedding model and sometimes matches words rather than meaning
+- Semantic search uses a small embedding model and sometimes matches words rather than meaning
 - New books come from the Library of Congress for 2025–26; there is no monthly refresh yet
